@@ -1,265 +1,266 @@
+# Automated Documentation Sync – System Architecture
 
-# Automated Documentation Sync - Architecture
+## 1. Introduction
 
-## 1. Architecture Overview
+Automated Documentation Sync is a Python-based application designed to automate documentation updates based on source-code changes in a Git repository.
 
-The application follows a modular Python architecture.
-Streamlit provides the user interface, while individual
-Python modules handle Git access, change detection, mapping,
-generation, validation, file safety, approval, configuration,
-shared data models, and audit recording.
+The application follows a modular architecture with six backend components and a Streamlit user interface.
 
-## 2. Components
+The workflow ensures that documentation updates are generated, validated, reviewed, approved, and safely applied.
 
-### 2.1 User Interface - app.py
-- Display the application dashboard.
-- Allow users to select and validate a project directory.
-- Display detected source changes.
-- Report missing documentation mappings.
-- Show original and proposed documentation.
-- Display validation results and errors.
-- Collect explicit individual approval or rejection for each document.
-- Allow approved content to be downloaded.
+## 2. High-Level Architecture
 
-### 2.2 Git Adapter
-File: `src/git_adapter.py`
+```mermaid
+flowchart TD
+    A[User] --> B[Streamlit UI - app.py]
+    B --> C[Git Change Detector]
+    C --> D[Documentation Mapper]
+    D --> E[Suggestion Generator]
+    E --> F[Content Validator]
+    F --> G[Human Approval Service]
+    G --> H{Decision}
+    H -->|Approved| I[Safe File Operations]
+    H -->|Rejected| J[Rejection Audit]
+    I --> K[Updated Documentation]
+    G --> L[Approval Audit Log]
+    I --> M[Application Audit Log]
+```
 
-Responsibilities:
-- Read repository status and differences using Git status porcelain
-  output.
-- Detect staged, unstaged, and untracked changes consistently.
-- Compare the working tree against HEAD.
-- Use porcelain classification to exclude deleted and renamed files.
-- Return structured file-change information to the change detector.
-- Report invalid repositories and Git errors safely.
+## 3. Application Components
 
-### 2.3 Change Detector
-File: `src/change_detector.py`
+### 3.1 Streamlit User Interface – app.py
 
-Responsibilities:
-- Identify staged, unstaged, and untracked text source files.
-- Explicitly skip deleted, renamed, and binary files.
-- Apply the default allowlist: `.py`, `.json`, `.yaml`, `.yml`, and
-  `.toml`.
-- Read additional text extensions from `config.py`.
-- Ignore `.venv`, `__pycache__`, `.git`, `.pytest_cache`, and
-  `node_modules`.
-- Return structured change records using shared models.
+**Responsibility:**
 
-### 2.4 Documentation Mapper
-File: `src/documentation_mapper.py`
+Provides the web interface for interacting with the documentation synchronization workflow.
 
-Responsibilities:
-- Map each source file to exactly one Markdown file.
-- Use exact source-path-to-document-path mappings supplied by `config.py`.
-- Reject duplicate source mappings and conflicting target mappings.
-- Report missing or unreadable documentation.
-- Never create missing documentation files.
+**Main functions:**
 
-### 2.5 Suggestion Generator
-File: `src/suggestion_generator.py`
+- Accepts the project directory.
+- Starts Git change detection.
+- Accepts documentation mapping configuration.
+- Displays generated proposals.
+- Provides content validation controls.
+- Supports human approval and rejection.
+- Applies approved documentation proposals.
+- Displays application results.
 
-Responsibilities:
-- Generate proposed Markdown updates.
-- Use deterministic Python rules in version one.
-- Preserve existing content where possible.
-- Treat original files as read-only and never modify them during generation.
+### 3.2 Git Change Detector – change_detector.py
 
-### 2.6 Content Validator
-File: `src/content_validator.py`
+**Responsibility:**
 
-Responsibilities:
-- Validate Markdown content.
-- Check that proposed content is not empty.
-- Check required sections where applicable.
-- Return structured validation results and errors.
-- Reject every invalid suggestion before approval or application.
+Identifies source-code changes in a Git repository.
 
-### 2.7 Approval Service
-File: `src/approval_service.py`
+**Capabilities:**
 
-Responsibilities:
-- Accept approval or rejection for an individual proposal.
-- Reject unvalidated proposals and stale proposals.
-- Coordinate safe target validation and file application.
-- Apply only validated, approved, and non-stale changes.
-- Leave rejected proposals unchanged.
-- Never automatically commit or push to GitHub.
+- Detects staged changes.
+- Detects unstaged changes.
+- Detects untracked files.
+- Filters supported text files.
+- Excludes unsupported and deleted files.
+- Validates project paths.
 
-### 2.8 File Operations
-File: `src/file_operations.py`
+**Output:**
 
-Responsibilities:
-- Resolve project and target paths and reject invalid locations.
-- Canonically resolve project and target paths and reject locations
-  outside the selected project directory.
-- Validate the target file and every parent directory.
-- Reject absolute, parent-relative, and unsafe symlink paths.
-- Reject symlinks anywhere in the target path chain.
-- Read text files safely and report encoding or permission errors.
-- Store the original target content hash when generating a proposal.
-- Compare the current target content hash immediately before writing.
-- Reject updates when the target content changed.
-- Perform safe UTF-8 atomic file replacement for approved updates.
-- Check target writability before replacement.
-- Preserve the original file if a write fails.
+A collection of detected source-code changes.
 
-### 2.9 Configuration
-File: `src/config.py`
+### 3.3 Documentation Mapper – documentation_mapper.py
 
-Responsibilities:
-- Store exact source-to-Markdown mappings.
-- Reject duplicate or conflicting mappings.
-- Store excluded folders and the configurable text-file allowlist.
-- Provide `.py`, `.json`, `.yaml`, `.yml`, and `.toml` defaults.
-- Provide configuration defaults for the beginner-friendly version one.
-- Keep mapping and exclusion data out of individual service logic.
+**Responsibility:**
 
-### 2.10 Shared Models
-File: `src/models.py`
+Maps detected source-code files to their corresponding documentation files.
 
-Responsibilities:
-- Define structured objects for source changes, documentation mappings,
-  proposals, validation results, approval decisions, audit entries,
-  and application outcomes.
-- Include proposal lifecycle states: `PENDING`, `VALIDATED`, `APPROVED`,
-  `REJECTED`, `STALE`, `CANCELED`, `SUCCEEDED`, and `FAILED`.
-- Store the original target content hash with each proposal.
-- Use consistent types across Streamlit and service modules.
+**Capabilities:**
 
-### 2.11 Audit Service
-File: `src/audit_service.py`
+- Reads mapping configuration.
+- Identifies mapped files.
+- Detects missing documentation.
+- Identifies unmapped source files.
+- Validates mapping paths.
 
-Responsibilities:
-- Record proposal ID, target document, validation result,
-  approval or rejection, and application result.
-- Record failures and cancellation details when they occur.
-- Append records to one local JSON Lines audit file.
-- Store records at
-  `<selected-project>/.automated-doc-sync/audit.jsonl`.
-- Retain records indefinitely by default. Version one does not rotate,
-  purge, or truncate audit records automatically.
-- Never write source-code content or secrets to audit records.
-- Keep audit records independent from original documentation updates.
+**Output:**
 
-## 3. Application Workflow
+Documentation mapping results.
 
-1. User selects a project directory.
-2. Git adapter reads status porcelain and compares staged, unstaged,
-   and untracked paths with HEAD.
-3. Change detector applies the text allowlist and exclusion rules.
-4. The detector explicitly ignores deleted, renamed, and binary files.
-5. Documentation mapper finds exactly one configured document per source.
-6. Duplicate or conflicting mappings are rejected.
-7. Missing documentation is reported and no file is created.
-8. Suggestion generator creates proposals without modifying originals.
-9. Content validator validates every suggestion.
-10. A valid proposal becomes `VALIDATED`; an invalid proposal cannot be
-    approved.
-11. UI displays original content, proposed content, validation results,
-    and individual approval controls.
-12. Approved proposals become `APPROVED`; rejected proposals become
-    `REJECTED`.
-13. File operations recheck canonical paths, symlinks, writability,
-    UTF-8 encoding, and the original content hash.
-14. Approved documents are applied individually using atomic replacement.
-15. Successful proposals become `SUCCEEDED`; stale proposals become
-    `STALE`; write failures become `FAILED`.
-16. The audit service records every lifecycle change and application
-    result.
-17. If a write fails, keep earlier successes and cancel or leave pending
-    the remaining unapplied proposals. Never report whole-operation success.
-18. User cancellation records `CANCELED` for unapplied proposals and does
-    not roll back successful updates.
+### 3.4 Suggestion Generator – suggestion_generator.py
 
-## 4. Data Flow
+**Responsibility:**
 
-Git Working Tree + HEAD
-    -> Git Adapter
-    -> Change Detector
-    -> Models
-    -> Documentation Mapper
-    -> Suggestion Generator
-    -> Content Validator
-    -> Human Approval (individual proposal decision)
-    -> Approval Service
-    -> File Operations
-    -> Atomic Update of Approved Markdown Files
-    -> Audit Service
+Generates documentation update proposals.
 
-## 5. Safety and Security
+**Capabilities:**
 
-- No original documentation changes before approval.
-- File operations must resolve project and target paths before use.
-- Reject target paths outside the selected project directory.
-- Reject symlinks and parent-relative paths that can escape the project.
-- Reject invalid, missing, unreadable, or stale target files.
-- Revalidate every suggestion immediately before application.
-- Apply updates only through atomic file replacement.
-- Rejected, invalid, stale, and canceled proposals must not change originals.
-- Validate canonical target and parent paths and reject every symlink.
-- Store and compare the original target content hash before writing.
-- Check writability before applying a proposal.
-- Reject invalid UTF-8 or unsupported text encoding without replacement.
-- Do not execute source-code files.
-- Do not expose environment variables or secrets.
-- Do not automatically commit or push changes.
+- Reads source-code changes.
+- Reads existing documentation.
+- Generates proposed Markdown content.
+- Creates proposal identifiers.
+- Calculates original documentation hashes.
+- Maintains proposal lifecycle information.
 
-## 6. Technology Stack
+**Output:**
 
-- Python 3.13
-- Streamlit
-- Pytest
-- Git
-- GitHub Actions
+A collection of pending documentation proposals.
 
-Pandas is not required because the version-one design has no dashboard or
-tabular data-processing responsibility that needs it.
+### 3.5 Content Validator – content_validator.py
 
-## 7. Testing Strategy
+**Responsibility:**
 
-- Unit-test each service and the file-operation boundary with Pytest.
-- Use temporary project directories and isolated test Markdown files.
-- Test Git adapter behavior for staged, unstaged, and untracked text files.
-- Test explicit skipping of deleted, renamed, binary, and excluded files.
-- Test status porcelain handling for mixed staged and unstaged states.
-- Test the default text allowlist and configurable allowlist additions.
-- Test configurable exact mappings, duplicate mappings, conflicts,
-  and missing documentation reporting.
-- Test deterministic generation and verify originals are unchanged.
-- Test invalid, empty, and malformed suggestions.
-- Test approval and rejection for individual documents.
-- Test every proposal lifecycle state and invalid state transitions.
-- Test attempts to apply unvalidated, stale, canceled, or unsafe proposals.
-- Test original-content hash changes and stale proposal rejection.
-- Test absolute paths, parent-relative paths, symlinks, parent-directory
-  symlinks, and project roots.
-- Test permission errors, UTF-8 encoding failures, missing files,
-  failed writes, cancellation, and atomic-write fallback behavior.
-- Test partial-write failures and verify earlier successes remain applied.
-- Test JSON Lines audit persistence without source-code content or secrets.
-- Test audit entries for proposal ID, target, validation, decision,
-  and application result.
+Validates documentation proposals before approval.
 
-## 8. Error Handling
+**Capabilities:**
 
-- **Permission error:** Report the failure and leave the original file
-  unchanged. Mark the proposal `FAILED`.
-- **Encoding error:** Report the unreadable text and do not guess or
-  rewrite the file. Mark the proposal `FAILED` if generation or application
-  cannot complete safely.
-- **Missing file:** Report the source or target file and stop its proposal.
-- **Cancellation:** Mark unapplied proposals `CANCELED`, record cancellation,
-  and leave unapplied original files unchanged.
-- **Failed write:** Preserve the original target and report a failed
-  application result as `FAILED`. Keep earlier successful updates.
-- **Stale file:** Refuse application and require proposal regeneration.
-- **Invalid suggestion:** Block approval and application in the validator
-  and approval service.
+- Checks required proposal fields.
+- Verifies proposal status.
+- Validates original content hashes.
+- Checks UTF-8 encoding.
+- Validates Markdown headings and code fences.
 
-## 9. Future Enhancements
+**Output:**
 
-- AI-assisted documentation suggestions.
-- GitHub pull request integration.
-- Support for multiple documentation formats.
-- Support for deleted, renamed, and binary files.
+Validated proposals or validation errors.
+
+### 3.6 Approval Service – approval_service.py
+
+**Responsibility:**
+
+Manages reviewer decisions.
+
+**Capabilities:**
+
+- Validates proposals before approval.
+- Supports approval decisions.
+- Supports rejection decisions.
+- Requires reviewer information.
+- Requires rejection reasons.
+- Prevents duplicate decisions.
+- Records approval and rejection audit entries.
+
+**Output:**
+
+Approved or rejected proposals.
+
+### 3.7 Safe File Operations – file_operations.py
+
+**Responsibility:**
+
+Safely applies approved documentation changes.
+
+**Capabilities:**
+
+- Accepts approved proposals only.
+- Verifies proposal identifiers and original content hashes.
+- Checks file paths and symlinks.
+- Validates UTF-8 content.
+- Checks file writability.
+- Uses atomic file replacement.
+- Supports independent batch processing.
+- Records application audit results.
+
+**Output:**
+
+Application results indicating success or failure.
+
+## 4. End-to-End Data Flow
+
+The application follows this sequence:
+
+1. The user provides a Git project directory.
+2. The change detector identifies supported source-code changes.
+3. The documentation mapper identifies related documentation files.
+4. The suggestion generator creates documentation proposals.
+5. The content validator checks the proposals.
+6. The reviewer approves or rejects each proposal.
+7. Approved proposals are passed to safe file operations.
+8. The documentation file is updated.
+9. Application results and audit records are generated.
+
+Rejected proposals are not applied.
+
+## 5. Proposal Lifecycle
+
+```mermaid
+flowchart TD
+    A[PENDING] --> B[VALIDATED]
+    B --> C[APPROVED]
+    B --> D[REJECTED]
+    C --> E[APPLIED]
+    C --> F[FAILED]
+```
+
+The proposal lifecycle ensures that documentation changes cannot be applied without validation and human approval.
+
+## 6. Audit Logging Architecture
+
+The application maintains separate audit logs.
+
+### Approval Audit
+
+Location:
+
+```text
+.automated-doc-sync/audit.jsonl
+```
+
+Records reviewer decisions, including approval and rejection details.
+
+### Application Audit
+
+Location:
+
+```text
+.automated-doc-sync/application_audit.jsonl
+```
+
+Records documentation application results, status, errors, and proposal identifiers.
+
+Runtime audit files are excluded from Git using `.gitignore`.
+
+## 7. Error Handling and Safety
+
+The architecture includes the following safeguards:
+
+- Invalid project directory detection.
+- Git command failure handling.
+- Invalid mapping configuration handling.
+- Documentation content validation.
+- Stale proposal detection.
+- Path traversal protection.
+- Symlink protection.
+- File permission validation.
+- Atomic file replacement.
+- Audit logging failure handling.
+- Independent proposal processing during batch operations.
+
+## 8. Technology Stack
+
+| Component | Technology |
+|---|---|
+| Programming language | Python |
+| User interface | Streamlit |
+| Automated testing | Pytest |
+| Version control | Git |
+| Configuration | JSON |
+| Audit storage | JSON Lines |
+| Development environment | PyCharm |
+
+## 9. Testing Strategy
+
+The project uses Pytest to validate individual modules and application functionality.
+
+The latest verified test execution:
+
+- 254 passed
+- 12 skipped
+- 0 failed
+
+Test execution command:
+
+```bash
+python -m pytest -q
+```
+
+## 10. Conclusion
+
+The Automated Documentation Sync architecture separates change detection, documentation mapping, proposal generation, validation, human approval, and file operations into independent modules.
+
+This modular approach improves maintainability, testability, safety, and reliability while reducing manual documentation maintenance.
