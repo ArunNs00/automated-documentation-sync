@@ -1447,6 +1447,7 @@ def test_multiple_successful_proposals_preserve_order(
     )
 
 
+
 def test_failed_proposal_cancels_later_proposals(
     tmp_path: Path,
 ) -> None:
@@ -1468,9 +1469,39 @@ def test_failed_proposal_cancels_later_proposals(
     assert results[0]["status"] == "FAILED"
     assert results[1]["status"] == "CANCELED"
 
+    # Confirm the second document remains unchanged.
     assert (
         project / "docs/second.md"
     ).read_text(encoding="utf-8") == "# Example\n"
+
+    # Read application events from the shared audit file.
+    audit_file = project / AUDIT_RELATIVE_PATH
+    records = application_records(audit_file)
+
+    assert len(records) == 2
+
+    failed_record = next(
+        record
+        for record in records
+        if record["proposal_id"] == bad["proposal_id"]
+    )
+
+    canceled_record = next(
+        record
+        for record in records
+        if record["proposal_id"] == good["proposal_id"]
+    )
+
+    # Verify the failed application audit event.
+    assert failed_record["status"] == "FAILED"
+    assert failed_record["error_code"] == "INVALID_PROPOSAL"
+    assert failed_record["audit_status"] == "SUCCEEDED"
+
+    # Verify the canceled application audit event.
+    assert canceled_record["status"] == "CANCELED"
+    assert canceled_record["error_code"] == "BATCH_STOPPED"
+    assert canceled_record["audit_status"] == "SUCCEEDED"
+
 
 
 def test_audit_failure_cancels_later_proposals(

@@ -302,10 +302,10 @@ if st.button("Generate Suggestions"):
 
 
 # ============================================================
-# MODULE 4: CONTENT VALIDATION
+# MODULE 4: CONTENT VALIDATION AND DOWNLOADS
 # ============================================================
 
-st.subheader("4. Content Validation")
+st.subheader("4. Content Validation and Proposal Downloads")
 
 if st.session_state.proposals:
 
@@ -336,9 +336,24 @@ if st.session_state.proposals:
         st.session_state.proposals
     ):
 
+        documentation_path = proposal["documentation_path"]
+
+        documentation_name = Path(
+            documentation_path
+        ).name
+
+        original_content = proposal.get(
+            "original_content",
+            "",
+        )
+
+        proposed_content = proposal.get(
+            "proposed_content",
+            "",
+        )
+
         with st.expander(
-            f"Proposal {index + 1}: "
-            f"{proposal['documentation_path']}"
+            f"Proposal {index + 1}: {documentation_path}"
         ):
 
             st.write(
@@ -360,19 +375,49 @@ if st.session_state.proposals:
 
                 st.info("Waiting for content validation.")
 
-            st.markdown("**Original Documentation**")
+            # ORIGINAL DOCUMENTATION
+
+            st.markdown("### Original Documentation")
 
             st.code(
-                proposal["original_content"],
+                original_content,
                 language="markdown",
             )
 
-            st.markdown("**Proposed Documentation**")
+            # PROPOSED DOCUMENTATION
+
+            st.markdown("### Proposed Documentation")
 
             st.code(
-                proposal["proposed_content"],
+                proposed_content,
                 language="markdown",
             )
+
+            # DOWNLOAD OPTIONS
+
+            st.markdown("### Download Documentation")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.download_button(
+                    label="Download Original Documentation",
+                    data=original_content,
+                    file_name=f"{documentation_name}.original.md",
+                    mime="text/markdown",
+                    key=f"download_original_{index}",
+                )
+
+            with col2:
+
+                st.download_button(
+                    label="Download Proposed Documentation",
+                    data=proposed_content,
+                    file_name=f"{documentation_name}.proposed.md",
+                    mime="text/markdown",
+                    key=f"download_proposed_{index}",
+                )
 
 else:
 
