@@ -406,6 +406,12 @@ def _audit_lock(audit_file: Path) -> Iterator[None]:
                 unlock_error = error
 
         if unlock_error is not None:
+            if earlier_exception is not None:
+                raise AuditError(
+                    "Could not release audit lock; "
+                    f"previous error: {earlier_exception}"
+                ) from unlock_error
+
             raise AuditError(
                 "Could not release audit lock"
             ) from unlock_error
