@@ -188,9 +188,18 @@ st.subheader("2. Documentation Mapping")
 
 mapping_json = st.text_area(
     "Configure source-to-documentation mappings (JSON)",
-    value='{\n  "app.py": "docs/app.md"\n}',
-    height=150,
+    value='{\n'
+          '  "app.py": "docs/app.md",\n'
+          '  "src/change_detector.py": "docs/change_detector.md",\n'
+          '  "src/documentation_mapper.py": "docs/documentation_mapper.md",\n'
+          '  "src/suggestion_generator.py": "docs/suggestion_generator.md",\n'
+          '  "src/content_validator.py": "docs/content_validator.md",\n'
+          '  "src/approval_service.py": "docs/approval_service.md",\n'
+          '  "src/file_operations.py": "docs/file_operations.md"\n'
+          '}',
+    height=250,
 )
+
 
 if st.button("Map Documentation"):
 
