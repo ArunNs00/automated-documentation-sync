@@ -377,7 +377,7 @@ def _audit_lock(audit_file: Path) -> Iterator[None]:
         yield
 
     finally:
-        earlier_exception = sys.exc_info()[0]
+        earlier_exception = sys.exc_info()[1]
         unlock_error: BaseException | None = None
 
         if locked:
@@ -405,7 +405,7 @@ def _audit_lock(audit_file: Path) -> Iterator[None]:
             if unlock_error is None:
                 unlock_error = error
 
-        if unlock_error is not None and earlier_exception is None:
+        if unlock_error is not None:
             raise AuditError(
                 "Could not release audit lock"
             ) from unlock_error
