@@ -1,3 +1,4 @@
+
 """Validate generated Markdown documentation proposals."""
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ def _validation_result(
 ) -> dict[str, object]:
     """Create the public validation result dictionary."""
     warning_list = warnings if warnings is not None else []
-    valid = len(errors) == 0
+    valid = not errors
+
     return {
         "valid": valid,
         "errors": errors,
@@ -35,9 +37,13 @@ def _validation_result(
 
 
 def _utf8_bytes(value: object) -> bytes | None:
-    """Encode a string as UTF-8, returning None for invalid string values."""
+    """Encode a string as UTF-8, returning None for invalid values."""
     if not isinstance(value, str):
         return None
+
+    if "\x00" in value:
+        return None
+
     try:
         return value.encode("utf-8")
     except UnicodeEncodeError:
@@ -45,36 +51,66 @@ def _utf8_bytes(value: object) -> bytes | None:
 
 
 def _fence_at_start(line: str) -> tuple[str, int, str] | None:
-    """Return fence character, length, and optional info for an opening fence."""
-    stripped = line.lstrip()
+    """Return fence character, length, and optional info string."""
+    # CommonMark fences may have up to three leading spaces.
+    indentation = len(line) - len(line.lstrip(" "))
+
+    if indentation > 3:
+        return None
+
+    stripped = line[indentation:]
+
     for character in ("`", "~"):
-        if stripped.startswith(character * 3):
-            length = 0
-            for expected_character in stripped:
-                if expected_character != character:
-                    break
-                length += 1
-            if length >= 3:
-                return character, length, stripped[length:].strip()
+        if not stripped.startswith(character * 3):
+            continue
+
+        length = 0
+        for current in stripped:
+            if current != character:
+                break
+            length += 1
+
+        if length < 3:
+            continue
+
+        info = stripped[length:].strip()
+
+        # A backtick fence's info string cannot contain backticks.
+        if character == "`" and "`" in info:
+            continue
+
+        return character, length, info
+
     return None
 
 
-def _closing_fence(line: str, character: str, opening_length: int) -> bool:
-    """Return True when a line closes the current fence correctly."""
-    stripped = line.strip()
+def _closing_fence(
+    line: str,
+    character: str,
+    opening_length: int,
+) -> bool:
+    """Return True when a line correctly closes the current fence."""
+    indentation = len(line) - len(line.lstrip(" "))
+
+    if indentation > 3:
+        return False
+
+    stripped = line[indentation:]
+
     if not stripped or stripped[0] != character:
         return False
 
     length = 0
-    for expected_character in stripped:
-        if expected_character != character:
+    for current in stripped:
+        if current != character:
             break
         length += 1
+
     return length >= opening_length and stripped[length:].strip() == ""
 
 
 def _validate_fences(content: str) -> tuple[list[str], set[int]]:
-    """Validate fenced code blocks and return headings that are outside fences."""
+    """Validate fenced code blocks and identify headings outside fences."""
     errors: list[str] = []
     open_character: str | None = None
     open_length = 0
@@ -90,6 +126,7 @@ def _validate_fences(content: str) -> tuple[list[str], set[int]]:
             continue
 
         opening = _fence_at_start(line)
+
         if opening is not None:
             open_character, open_length, _info = opening
             open_line_number = line_number
@@ -111,17 +148,16 @@ def _is_automated_heading(line: str) -> bool:
 
 
 def validate_content(proposal: object) -> dict[str, object]:
-    """Validate a generated proposal without changing or writing any files.
+    """Validate a generated proposal without changing or writing files.
 
-    The proposal remains unchanged. Successful validation returns status
-    "VALID"; blocking validation problems return "INVALID".
+    Successful validation returns status "VALID".
+    Blocking validation problems return status "INVALID".
     """
     if type(proposal) is not dict:
-        raise ContentValidationError(
-            "proposal must be a dictionary"
-        )
+        raise ContentValidationError("proposal must be a dictionary")
 
     missing_fields = sorted(_REQUIRED_FIELDS.difference(proposal.keys()))
+
     if missing_fields:
         raise ContentValidationError(
             "proposal is missing required fields: "
@@ -138,67 +174,102 @@ def validate_content(proposal: object) -> dict[str, object]:
     original_hash = proposal["original_content_hash"]
     status = proposal["status"]
 
+    # Validate paths.
     if not isinstance(source_path, str) or not source_path.strip():
         errors.append("source_path must be a non-empty string")
-    if not isinstance(documentation_path, str) or not documentation_path.strip():
+    elif "\x00" in source_path:
+        errors.append("source_path cannot contain null characters")
+
+    if (
+        not isinstance(documentation_path, str)
+        or not documentation_path.strip()
+    ):
         errors.append("documentation_path must be a non-empty string")
+    elif "\x00" in documentation_path:
+        errors.append(
+            "documentation_path cannot contain null characters"
+        )
+
+    # Only pending proposals can be validated.
     if status != "PENDING":
         errors.append("proposal status must be PENDING before validation")
 
+    # Validate original content.
     original_bytes = _utf8_bytes(original_content)
+
     if not isinstance(original_content, str):
         errors.append("original_content must be a string")
+    elif "\x00" in original_content:
+        errors.append("original_content cannot contain null characters")
     elif original_bytes is None:
         errors.append("original_content cannot be encoded as UTF-8")
 
+    # Validate proposed content.
     proposed_bytes = _utf8_bytes(proposed_content)
+
     if not isinstance(proposed_content, str):
         errors.append("proposed_content must be a string")
     else:
-        if proposed_bytes is None:
+        if "\x00" in proposed_content:
+            errors.append("proposed_content cannot contain null characters")
+        elif proposed_bytes is None:
             errors.append("proposed_content cannot be encoded as UTF-8")
 
         if not proposed_content.strip():
-            errors.append("proposed_content cannot be empty or whitespace-only")
+            errors.append(
+                "proposed_content cannot be empty or whitespace-only"
+            )
 
+    # Validate the original content hash.
     if not isinstance(original_hash, str) or not original_hash:
         errors.append("original_content_hash must be a non-empty string")
     elif original_bytes is not None:
         calculated_hash = hashlib.sha256(original_bytes).hexdigest()
+
         if original_hash.lower() != calculated_hash:
-            errors.append("original_content_hash does not match original_content")
+            errors.append(
+                "original_content_hash does not match original_content"
+            )
 
-    if isinstance(proposed_content, str):
-        if proposed_bytes is not None:
-            fence_errors, heading_line_numbers = _validate_fences(proposed_content)
-            errors.extend(fence_errors)
+    # Validate Markdown fences and the required heading.
+    if isinstance(proposed_content, str) and proposed_bytes is not None:
+        fence_errors, heading_line_numbers = _validate_fences(
+            proposed_content
+        )
+        errors.extend(fence_errors)
 
-            automated_heading_count = 0
+        automated_heading_count = sum(
+            1
             for line_number, line in enumerate(
                 proposed_content.splitlines(),
                 start=1,
-            ):
-                if (
-                    line_number in heading_line_numbers
-                    and _is_automated_heading(line)
-                ):
-                    automated_heading_count += 1
-
-            if automated_heading_count == 0:
-                errors.append(
-                    "proposed_content must contain exactly one "
-                    "## Automated Source Changes heading"
-                )
-            elif automated_heading_count > 1:
-                errors.append(
-                    "proposed_content contains duplicate "
-                    "## Automated Source Changes headings"
-                )
-
-    if isinstance(original_content, str) and isinstance(proposed_content, str):
-        if proposed_content == original_content:
-            warnings.append(
-                "proposed_content is unchanged from original_content"
             )
+            if (
+                line_number in heading_line_numbers
+                and _is_automated_heading(line)
+            )
+        )
+
+        if automated_heading_count == 0:
+            errors.append(
+                "proposed_content must contain exactly one "
+                "## Automated Source Changes heading"
+            )
+        elif automated_heading_count > 1:
+            errors.append(
+                "proposed_content contains duplicate "
+                "## Automated Source Changes headings"
+            )
+
+    # An unchanged proposal is valid but should be brought to the user's
+    # attention.
+    if (
+        isinstance(original_content, str)
+        and isinstance(proposed_content, str)
+        and proposed_content == original_content
+    ):
+        warnings.append(
+            "proposed_content is unchanged from original_content"
+        )
 
     return _validation_result(errors, warnings)

@@ -482,3 +482,124 @@ def test_mapper_does_not_create_or_modify_files(tmp_path: Path) -> None:
 
     assert documentation.read_bytes() == original_content
     assert not (project / "docs" / "missing.md").exists()
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {"src/\x00module.py": "docs/module.md"},
+        {"src/module.py": "docs/\x00module.md"},
+    ],
+)
+def test_null_characters_in_mapping_paths_are_rejected(
+    tmp_path: Path,
+    mapping: dict,
+) -> None:
+    project = make_project(tmp_path)
+
+    with pytest.raises(
+        MappingConfigurationError,
+        match="null character",
+    ):
+        validate_mapping_config(project, mapping)
+
+
+def test_invalid_changed_file_entry_is_rejected(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+
+    with pytest.raises(
+        MappingConfigurationError,
+        match="Changed source entries",
+    ):
+        map_changed_files(
+            project,
+            [123],
+            {},
+        )
+
+
+def test_non_iterable_changed_files_input_is_rejected(
+    tmp_path: Path,
+) -> None:
+    project = make_project(tmp_path)
+
+    with pytest.raises(
+        MappingConfigurationError,
+        match="changed_files must be a path or iterable",
+    ):
+        map_changed_files(
+            project,
+            123,
+            {},
+        )
+
+
+def test_documentation_disappearing_during_read_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(tmp_path)
+    documentation = write_text(
+        project,
+        "docs/change_detector.md",
+    )
+
+    original_read_text = Path.read_text
+
+    def fake_read_text(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ) -> str:
+        if path == documentation:
+            raise FileNotFoundError("test file disappeared")
+
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    result = map_changed_files(
+        project,
+        ["src/change_detector.py"],
+        {"src/change_detector.py": "docs/change_detector.md"},
+    )
+
+    assert result[0]["status"] == "missing"
+    assert result[0]["exists"] is False
+    assert result[0]["readable"] is False
+
+
+def test_os_error_reading_documentation_is_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(tmp_path)
+    documentation = write_text(
+        project,
+        "docs/change_detector.md",
+    )
+
+    original_read_text = Path.read_text
+
+    def fake_read_text(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ) -> str:
+        if path == documentation:
+            raise OSError("test disk read failure")
+
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    result = map_changed_files(
+        project,
+        ["src/change_detector.py"],
+        {"src/change_detector.py": "docs/change_detector.md"},
+    )
+
+    assert result[0]["status"] == "unreadable"
+    assert result[0]["exists"] is True
+    assert result[0]["readable"] is False
+    assert "test disk read failure" in str(result[0]["message"])

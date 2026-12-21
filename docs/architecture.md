@@ -4,7 +4,7 @@
 
 Automated Documentation Sync is a Python-based application designed to automate documentation updates based on source-code changes in a Git repository.
 
-The application follows a modular architecture with six backend components and a Streamlit user interface.
+The application follows a modular architecture with backend components and a Streamlit user interface.
 
 The workflow ensures that documentation updates are generated, validated, reviewed, approved, and safely applied.
 
@@ -44,6 +44,7 @@ Provides the web interface for interacting with the documentation synchronizatio
 - Supports human approval and rejection.
 - Applies approved documentation proposals.
 - Displays application results.
+- Allows users to download proposed Markdown documentation content.
 
 ### 3.2 Git Change Detector – change_detector.py
 
@@ -160,6 +161,61 @@ Safely applies approved documentation changes.
 
 Application results indicating success or failure.
 
+### 3.8 Audit Service
+
+**Responsibility:**
+
+Maintains audit records for proposal validation, reviewer decisions, cancellation and documentation application results.
+
+**Capabilities:**
+
+- Records proposal identifiers.
+- Records validation results.
+- Records approval and rejection decisions.
+- Records cancellation events.
+- Records application success and failure.
+- Prevents source-code contents and secrets from being stored in audit records.
+
+**Output:**
+
+Audit records stored in JSON Lines format.
+
+### 3.9 Configuration Management
+
+**Responsibility:**
+
+Manages application configuration and source-to-documentation mapping settings.
+
+**Capabilities:**
+
+- Loads JSON mapping configuration.
+- Validates configured source and target paths.
+- Supports configurable text-file extensions.
+- Manages supported file exclusions.
+- Rejects duplicate or conflicting mappings.
+
+**Output:**
+
+Validated application configuration.
+
+### 3.10 Data Models
+
+**Responsibility:**
+
+Defines the structured data used across the application workflow.
+
+**Capabilities:**
+
+- Represents detected source-code changes.
+- Represents documentation mappings.
+- Represents documentation proposals.
+- Maintains proposal identifiers and lifecycle states.
+- Represents validation, approval and application results.
+
+**Output:**
+
+Consistent structured data shared between application components.
+
 ## 4. End-to-End Data Flow
 
 The application follows this sequence:
@@ -169,6 +225,9 @@ The application follows this sequence:
 3. The documentation mapper identifies related documentation files.
 4. The suggestion generator creates documentation proposals.
 5. The content validator checks the proposals.
+
+The user can preview and download proposed Markdown content before or after approval.
+
 6. The reviewer approves or rejects each proposal.
 7. Approved proposals are passed to safe file operations.
 8. The documentation file is updated.
@@ -178,42 +237,67 @@ Rejected proposals are not applied.
 
 ## 5. Proposal Lifecycle
 
+Each documentation proposal follows a controlled lifecycle.
+
 ```mermaid
 flowchart TD
     A[PENDING] --> B[VALIDATED]
+    A --> H[FAILED]
     B --> C[APPROVED]
     B --> D[REJECTED]
-    C --> E[APPLIED]
-    C --> F[FAILED]
+    B --> H
+    A --> F[CANCELED]
+    B --> F
+    C --> E[SUCCEEDED]
+    C --> G[STALE]
+    C --> H
 ```
 
-The proposal lifecycle ensures that documentation changes cannot be applied without validation and human approval.
+**Lifecycle states:**
+
+| State | Meaning |
+|---|---|
+| PENDING | Proposal generated and waiting for validation or review. |
+| VALIDATED | Proposal passed validation. |
+| APPROVED | Human reviewer approved the proposal. |
+| REJECTED | Human reviewer rejected the proposal. |
+| STALE | Target documentation changed after proposal generation. |
+| CANCELED | Review or application was canceled. |
+| SUCCEEDED | Approved documentation update completed successfully. |
+| FAILED | Validation or application operation failed. |
+
+Only validated and explicitly approved proposals can be applied.
+
+A successful file operation moves the proposal to `SUCCEEDED`.
 
 ## 6. Audit Logging Architecture
 
-The application maintains separate audit logs.
+The application maintains a local JSON Lines audit file.
 
-### Approval Audit
-
-Location:
+**Location:**
 
 ```text
-.automated-doc-sync/audit.jsonl
+<selected-project>/.automated-doc-sync/audit.jsonl
 ```
 
-Records reviewer decisions, including approval and rejection details.
+**Audit records include:**
 
-### Application Audit
+- Proposal ID.
+- Target documentation file.
+- Validation result.
+- Approval or rejection decision.
+- Cancellation information.
+- Application result.
+- Relevant error details.
 
-Location:
+**Security considerations:**
 
-```text
-.automated-doc-sync/application_audit.jsonl
-```
+- Never store source-code contents in audit records.
+- Never store secrets or environment variables.
+- Retain audit records indefinitely by default.
+- Do not automatically delete or rotate audit records in version one.
 
-Records documentation application results, status, errors, and proposal identifiers.
-
-Runtime audit files are excluded from Git using `.gitignore`.
+Audit operations are handled independently from the documentation update process.
 
 ## 7. Error Handling and Safety
 
