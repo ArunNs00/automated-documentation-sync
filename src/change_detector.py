@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import difflib
 import os
 import subprocess
 import stat
@@ -351,3 +352,102 @@ def detect_git_changes(
 ) -> list[dict[str, str | bool]]:
     """Compatibility name for callers that use a more explicit function name."""
     return detect_changes(project_directory, text_extensions)
+
+
+def get_file_diff(
+    project_directory: str | os.PathLike[str],
+    file_path: str,
+) -> str:
+    """
+    Return the actual Git diff for a changed text file.
+
+    Includes staged and unstaged changes.
+    Also displays untracked files as newly added content.
+    """
+    project_path = Path(project_directory).resolve()
+
+    if not project_path.is_dir():
+        raise GitCommandError(
+            f"Project directory does not exist: {project_path}"
+        )
+
+    project_path = _get_repository_root(project_path)
+
+    normalized_path = file_path.replace("\\", "/")
+    relative_path = Path(normalized_path)
+
+    if relative_path.is_absolute() or ".." in relative_path.parts:
+        raise GitCommandError("Invalid file path")
+
+    normalized_path = relative_path.as_posix()
+
+    if not _is_supported_text_file(
+        project_path,
+        normalized_path,
+        _normalize_extensions(None),
+    ):
+        raise GitCommandError(
+            f"Unsupported or unsafe file: {normalized_path}"
+        )
+
+    # Get staged and unstaged differences against HEAD.
+    result = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--no-ext-diff",
+            "--no-color",
+            "--unified=3",
+            "HEAD",
+            "--",
+            normalized_path,
+        ],
+        cwd=project_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+    if result.returncode != 0:
+        raise GitCommandError(
+            f"Could not retrieve file diff: {result.stderr}"
+        )
+
+    if result.stdout:
+        return result.stdout
+
+    # Git diff does not display untracked files.
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "--", normalized_path],
+        cwd=project_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+    if tracked.returncode == 0:
+        return ""
+
+    # Represent an untracked file as newly added content.
+    current_file = project_path / relative_path
+
+    try:
+        new_content = current_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise GitCommandError(
+            f"Could not read changed file: {error}"
+        ) from error
+
+    return "".join(
+        difflib.unified_diff(
+            [],
+            new_content.splitlines(keepends=True),
+            fromfile="/dev/null",
+            tofile=f"b/{normalized_path}",
+            n=3,
+        )
+    )

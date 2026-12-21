@@ -4,7 +4,11 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.change_detector import detect_changes, GitCommandError
+from src.change_detector import (
+    detect_changes,
+    get_file_diff,
+    GitCommandError,
+)
 from src.documentation_mapper import (
     map_changed_files,
     MappingConfigurationError,
@@ -23,7 +27,10 @@ from src.file_operations import (
 )
 
 
+# ============================================================
 # APPLICATION CONFIGURATION
+# ============================================================
+
 st.set_page_config(
     page_title="Automated Documentation Sync",
     page_icon="📘",
@@ -38,7 +45,10 @@ st.write(
 )
 
 
+# ============================================================
 # SESSION STATE
+# ============================================================
+
 for key, default in {
     "changed_files": [],
     "mapping_results": [],
@@ -46,11 +56,15 @@ for key, default in {
     "validation_errors": {},
     "application_results": None,
 }.items():
+
     if key not in st.session_state:
         st.session_state[key] = default
 
 
+# ============================================================
 # PROJECT CONFIGURATION
+# ============================================================
+
 st.subheader("Project Configuration")
 
 project_directory = st.text_input(
@@ -59,20 +73,28 @@ project_directory = st.text_input(
 )
 
 
-# MODULE 1: CHANGE DETECTION
+# ============================================================
+# MODULE 1: GIT CHANGE DETECTION
+# ============================================================
+
 st.subheader("1. Git Change Detection")
 
 if st.button("Detect Changes", type="primary"):
 
     if not project_directory.strip():
+
         st.warning("Please enter a project directory.")
 
     elif not Path(project_directory).is_dir():
+
         st.error("The project directory does not exist.")
 
     else:
+
         try:
+
             with st.spinner("Scanning project..."):
+
                 changes = detect_changes(project_directory)
 
             st.session_state.changed_files = changes
@@ -82,16 +104,86 @@ if st.button("Detect Changes", type="primary"):
             st.session_state.application_results = None
 
             if changes:
-                st.success(f"Found {len(changes)} changed file(s).")
-                st.dataframe(changes, use_container_width=True)
+
+                st.success(
+                    f"Found {len(changes)} changed file(s)."
+                )
+
+                st.dataframe(
+                    changes,
+                    use_container_width=True,
+                )
+
             else:
+
                 st.info("No supported source-code changes detected.")
 
         except GitCommandError as error:
+
             st.error(f"Git detection failed: {error}")
 
 
+# DISPLAY ACTUAL CODE CHANGES
+
+if st.session_state.changed_files:
+
+    st.markdown("### Actual Source Code Changes")
+
+    st.caption(
+        "Expand a changed file to view its added and removed lines."
+    )
+
+    for change in st.session_state.changed_files:
+
+        file_path = change["file_path"]
+
+        with st.expander(
+            f"📄 {file_path} — {change['change_type']}"
+        ):
+
+            st.write(f"**File:** {file_path}")
+
+            st.write(
+                f"**Staged:** {change['staged']}"
+            )
+
+            st.write(
+                f"**Unstaged:** {change['unstaged']}"
+            )
+
+            try:
+
+                diff = get_file_diff(
+                    project_directory,
+                    file_path,
+                )
+
+                if diff.strip():
+
+                    st.markdown("**Code Difference**")
+
+                    st.code(
+                        diff,
+                        language="diff",
+                    )
+
+                else:
+
+                    st.info(
+                        "No content differences are available for this file."
+                    )
+
+            except GitCommandError as error:
+
+                st.error(
+                    f"Could not display code changes: {error}"
+                )
+
+
+# ============================================================
 # MODULE 2: DOCUMENTATION MAPPING
+# ============================================================
+
 st.subheader("2. Documentation Mapping")
 
 mapping_json = st.text_area(
@@ -103,19 +195,27 @@ mapping_json = st.text_area(
 if st.button("Map Documentation"):
 
     if not project_directory.strip():
+
         st.warning("Please enter a project directory.")
 
     elif not st.session_state.changed_files:
+
         st.warning("Detect changes first.")
 
     else:
+
         try:
+
             mapping_config = json.loads(mapping_json)
 
             if not isinstance(mapping_config, dict):
-                st.error("Mapping configuration must be a JSON object.")
+
+                st.error(
+                    "Mapping configuration must be a JSON object."
+                )
 
             else:
+
                 results = map_changed_files(
                     project_directory,
                     st.session_state.changed_files,
@@ -128,10 +228,16 @@ if st.button("Map Documentation"):
                 st.session_state.application_results = None
 
         except json.JSONDecodeError as error:
-            st.error(f"Invalid JSON configuration: {error}")
+
+            st.error(
+                f"Invalid JSON configuration: {error}"
+            )
 
         except MappingConfigurationError as error:
-            st.error(f"Invalid mapping configuration: {error}")
+
+            st.error(
+                f"Invalid mapping configuration: {error}"
+            )
 
 
 if st.session_state.mapping_results:
@@ -144,19 +250,26 @@ if st.session_state.mapping_results:
     )
 
 
-# MODULE 3: SUGGESTION GENERATION
+# ============================================================
+# MODULE 3: DOCUMENTATION SUGGESTION GENERATION
+# ============================================================
+
 st.subheader("3. Documentation Suggestions")
 
 if st.button("Generate Suggestions"):
 
     if not project_directory.strip():
+
         st.warning("Please enter a project directory.")
 
     elif not st.session_state.mapping_results:
+
         st.warning("Complete documentation mapping first.")
 
     else:
+
         try:
+
             with st.spinner("Generating suggestions..."):
 
                 proposals = generate_suggestions(
@@ -168,13 +281,21 @@ if st.button("Generate Suggestions"):
             st.session_state.validation_errors = {}
             st.session_state.application_results = None
 
-            st.success(f"Generated {len(proposals)} proposal(s).")
+            st.success(
+                f"Generated {len(proposals)} proposal(s)."
+            )
 
         except Exception as error:
-            st.error(f"Suggestion generation failed: {error}")
+
+            st.error(
+                f"Suggestion generation failed: {error}"
+            )
 
 
+# ============================================================
 # MODULE 4: CONTENT VALIDATION
+# ============================================================
+
 st.subheader("4. Content Validation")
 
 if st.session_state.proposals:
@@ -183,52 +304,78 @@ if st.session_state.proposals:
 
         validation_errors = {}
 
-        for index, proposal in enumerate(st.session_state.proposals):
+        for index, proposal in enumerate(
+            st.session_state.proposals
+        ):
 
             if proposal.get("status") != "PENDING":
                 continue
 
             try:
+
                 validated = validate_proposal(proposal)
 
                 st.session_state.proposals[index] = validated
 
             except ApprovalError as error:
+
                 validation_errors[index] = str(error)
 
         st.session_state.validation_errors = validation_errors
 
-    for index, proposal in enumerate(st.session_state.proposals):
+    for index, proposal in enumerate(
+        st.session_state.proposals
+    ):
 
         with st.expander(
-            f"Proposal {index + 1}: {proposal['documentation_path']}"
+            f"Proposal {index + 1}: "
+            f"{proposal['documentation_path']}"
         ):
 
-            st.write(f"Status: **{proposal['status']}**")
+            st.write(
+                f"Status: **{proposal['status']}**"
+            )
 
             if proposal["status"] == "VALIDATED":
+
                 st.success("Content validation passed.")
 
             elif index in st.session_state.validation_errors:
+
                 st.error(
                     "Content validation failed: "
                     + st.session_state.validation_errors[index]
                 )
 
             elif proposal["status"] == "PENDING":
+
                 st.info("Waiting for content validation.")
 
             st.markdown("**Original Documentation**")
-            st.code(proposal["original_content"], language="markdown")
+
+            st.code(
+                proposal["original_content"],
+                language="markdown",
+            )
 
             st.markdown("**Proposed Documentation**")
-            st.code(proposal["proposed_content"], language="markdown")
+
+            st.code(
+                proposal["proposed_content"],
+                language="markdown",
+            )
 
 else:
-    st.info("Generate suggestions before validating proposals.")
+
+    st.info(
+        "Generate suggestions before validating proposals."
+    )
 
 
+# ============================================================
 # MODULE 5: HUMAN APPROVAL
+# ============================================================
+
 st.subheader("5. Human Approval")
 
 if st.session_state.proposals:
@@ -238,7 +385,9 @@ if st.session_state.proposals:
         placeholder="Enter reviewer name",
     )
 
-    for index, proposal in enumerate(st.session_state.proposals):
+    for index, proposal in enumerate(
+        st.session_state.proposals
+    ):
 
         with st.expander(
             f"Approval: {proposal['documentation_path']}"
@@ -246,7 +395,9 @@ if st.session_state.proposals:
 
             status = proposal.get("status")
 
-            st.write(f"Current status: **{status}**")
+            st.write(
+                f"Current status: **{status}**"
+            )
 
             if status == "VALIDATED":
 
@@ -267,13 +418,21 @@ if st.session_state.proposals:
                     ):
 
                         if not reviewer.strip():
-                            st.warning("Please enter reviewer name.")
+
+                            st.warning(
+                                "Please enter reviewer name."
+                            )
 
                         elif not project_directory.strip():
-                            st.warning("Please enter project directory.")
+
+                            st.warning(
+                                "Please enter project directory."
+                            )
 
                         else:
+
                             try:
+
                                 approved = approve_proposal(
                                     proposal,
                                     reviewer,
@@ -281,13 +440,24 @@ if st.session_state.proposals:
                                     reason=reason,
                                 )
 
-                                st.session_state.proposals[index] = approved
+                                st.session_state.proposals[index] = (
+                                    approved
+                                )
 
-                                st.success("Proposal approved successfully.")
+                                st.success(
+                                    "Proposal approved successfully."
+                                )
+
                                 st.rerun()
 
-                            except (ApprovalError, AuditError) as error:
-                                st.error(f"Approval failed: {error}")
+                            except (
+                                ApprovalError,
+                                AuditError,
+                            ) as error:
+
+                                st.error(
+                                    f"Approval failed: {error}"
+                                )
 
                 with col2:
 
@@ -297,13 +467,21 @@ if st.session_state.proposals:
                     ):
 
                         if not reviewer.strip():
-                            st.warning("Please enter reviewer name.")
+
+                            st.warning(
+                                "Please enter reviewer name."
+                            )
 
                         elif not reason.strip():
-                            st.warning("Please provide a rejection reason.")
+
+                            st.warning(
+                                "Please provide a rejection reason."
+                            )
 
                         else:
+
                             try:
+
                                 rejected = reject_proposal(
                                     proposal,
                                     reviewer,
@@ -311,25 +489,46 @@ if st.session_state.proposals:
                                     project_directory,
                                 )
 
-                                st.session_state.proposals[index] = rejected
+                                st.session_state.proposals[index] = (
+                                    rejected
+                                )
 
                                 st.warning("Proposal rejected.")
+
                                 st.rerun()
 
-                            except (ApprovalError, AuditError) as error:
-                                st.error(f"Rejection failed: {error}")
+                            except (
+                                ApprovalError,
+                                AuditError,
+                            ) as error:
+
+                                st.error(
+                                    f"Rejection failed: {error}"
+                                )
 
             elif status == "APPROVED":
-                st.success("This proposal has been approved.")
+
+                st.success(
+                    "This proposal has been approved."
+                )
 
             elif status == "REJECTED":
-                st.error("This proposal has been rejected.")
+
+                st.error(
+                    "This proposal has been rejected."
+                )
 
             else:
-                st.info("Validate this proposal before making a decision.")
+
+                st.info(
+                    "Validate this proposal before making a decision."
+                )
 
 
+# ============================================================
 # MODULE 6: APPLY APPROVED DOCUMENTATION
+# ============================================================
+
 st.subheader("6. Apply Approved Documentation")
 
 approved_proposals = [
@@ -341,7 +540,8 @@ approved_proposals = [
 if approved_proposals:
 
     st.write(
-        f"Ready to apply: {len(approved_proposals)} approved proposal(s)."
+        f"Ready to apply: {len(approved_proposals)} "
+        "approved proposal(s)."
     )
 
     if st.button(
@@ -350,17 +550,23 @@ if approved_proposals:
         key="apply_approved_proposals",
     ):
 
-        st.write("Apply button clicked!")
-
         if not project_directory.strip():
+
             st.warning("Please enter project directory.")
 
         elif not Path(project_directory).is_dir():
-            st.error("The project directory does not exist.")
+
+            st.error(
+                "The project directory does not exist."
+            )
 
         else:
+
             try:
-                with st.spinner("Applying approved documentation..."):
+
+                with st.spinner(
+                    "Applying approved documentation..."
+                ):
 
                     results = apply_approved_proposals(
                         project_directory,
@@ -369,23 +575,39 @@ if approved_proposals:
 
                 st.session_state.application_results = results
 
-                st.success("Application process completed.")
+                st.success(
+                    "Application process completed."
+                )
 
                 st.rerun()
 
             except FileOperationError as error:
-                st.error(f"Application failed: {error}")
+
+                st.error(
+                    f"Application failed: {error}"
+                )
 
             except Exception as error:
-                st.error(f"Unexpected application error: {error}")
+
+                st.error(
+                    f"Unexpected application error: {error}"
+                )
 
 else:
-    st.info("No approved proposals are available to apply.")
+
+    st.info(
+        "No approved proposals are available to apply."
+    )
 
 
+# ============================================================
 # APPLICATION RESULTS
+# ============================================================
+
 if st.session_state.application_results is not None:
 
     st.subheader("Application Results")
 
-    st.write(st.session_state.application_results)
+    st.write(
+        st.session_state.application_results
+    )
