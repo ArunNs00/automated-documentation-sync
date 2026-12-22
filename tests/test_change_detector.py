@@ -13,6 +13,7 @@ from src.change_detector import (
     GitCommandError,
     detect_changes,
     detect_git_changes,
+    get_file_diff,
 )
 
 
@@ -425,3 +426,21 @@ def test_duplicate_records_are_merged(
             "unstaged": True,
         }
     ]
+
+def test_custom_extension_file_diff_is_supported(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    commit_all(repo)
+
+    write_text(repo, "custom.md", "custom = True\n")
+
+    diff = get_file_diff(
+        repo,
+        "custom.md",
+        text_extensions=[".md"],
+    )
+
+    assert "custom.md" in diff
+    assert "+custom = True" in diff

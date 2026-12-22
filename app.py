@@ -50,6 +50,7 @@ st.write(
 # ============================================================
 
 for key, default in {
+    "active_project_directory": None,
     "changed_files": [],
     "mapping_results": [],
     "proposals": [],
@@ -71,6 +72,29 @@ project_directory = st.text_input(
     "Enter your project directory",
     placeholder="C:/Users/YourName/my-project",
 )
+
+# Clear previous project workflow data when directory changes.
+
+current_project_directory = (
+    str(Path(project_directory).expanduser().resolve())
+    if project_directory.strip()
+    else None
+)
+
+if (
+    st.session_state.active_project_directory
+    != current_project_directory
+):
+
+    st.session_state.active_project_directory = (
+        current_project_directory
+    )
+
+    st.session_state.changed_files = []
+    st.session_state.mapping_results = []
+    st.session_state.proposals = []
+    st.session_state.validation_errors = {}
+    st.session_state.application_results = None
 
 
 # ============================================================
@@ -188,9 +212,18 @@ st.subheader("2. Documentation Mapping")
 
 mapping_json = st.text_area(
     "Configure source-to-documentation mappings (JSON)",
-    value='{\n  "app.py": "docs/app.md"\n}',
-    height=150,
+    value='{\n'
+          '  "app.py": "docs/app.md",\n'
+          '  "src/change_detector.py": "docs/change_detector.md",\n'
+          '  "src/documentation_mapper.py": "docs/documentation_mapper.md",\n'
+          '  "src/suggestion_generator.py": "docs/suggestion_generator.md",\n'
+          '  "src/content_validator.py": "docs/content_validator.md",\n'
+          '  "src/approval_service.py": "docs/approval_service.md",\n'
+          '  "src/file_operations.py": "docs/file_operations.md"\n'
+          '}',
+    height=250,
 )
+
 
 if st.button("Map Documentation"):
 
@@ -293,10 +326,10 @@ if st.button("Generate Suggestions"):
 
 
 # ============================================================
-# MODULE 4: CONTENT VALIDATION
+# MODULE 4: CONTENT VALIDATION AND DOWNLOADS
 # ============================================================
 
-st.subheader("4. Content Validation")
+st.subheader("4. Content Validation and Proposal Downloads")
 
 if st.session_state.proposals:
 
@@ -327,9 +360,24 @@ if st.session_state.proposals:
         st.session_state.proposals
     ):
 
+        documentation_path = proposal["documentation_path"]
+
+        documentation_name = Path(
+            documentation_path
+        ).name
+
+        original_content = proposal.get(
+            "original_content",
+            "",
+        )
+
+        proposed_content = proposal.get(
+            "proposed_content",
+            "",
+        )
+
         with st.expander(
-            f"Proposal {index + 1}: "
-            f"{proposal['documentation_path']}"
+            f"Proposal {index + 1}: {documentation_path}"
         ):
 
             st.write(
@@ -351,19 +399,49 @@ if st.session_state.proposals:
 
                 st.info("Waiting for content validation.")
 
-            st.markdown("**Original Documentation**")
+            # ORIGINAL DOCUMENTATION
+
+            st.markdown("### Original Documentation")
 
             st.code(
-                proposal["original_content"],
+                original_content,
                 language="markdown",
             )
 
-            st.markdown("**Proposed Documentation**")
+            # PROPOSED DOCUMENTATION
+
+            st.markdown("### Proposed Documentation")
 
             st.code(
-                proposal["proposed_content"],
+                proposed_content,
                 language="markdown",
             )
+
+            # DOWNLOAD OPTIONS
+
+            st.markdown("### Download Documentation")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.download_button(
+                    label="Download Original Documentation",
+                    data=original_content,
+                    file_name=f"{documentation_name}.original.md",
+                    mime="text/markdown",
+                    key=f"download_original_{index}",
+                )
+
+            with col2:
+
+                st.download_button(
+                    label="Download Proposed Documentation",
+                    data=proposed_content,
+                    file_name=f"{documentation_name}.proposed.md",
+                    mime="text/markdown",
+                    key=f"download_proposed_{index}",
+                )
 
 else:
 
@@ -518,6 +596,25 @@ if st.session_state.proposals:
                     "This proposal has been rejected."
                 )
 
+            elif status == "SUCCEEDED":
+
+                st.success(
+                    "This proposal was successfully applied."
+                )
+
+            elif status == "FAILED":
+
+                st.error(
+                    "Application of this proposal failed."
+                )
+
+            elif status == "CANCELED":
+
+                st.warning(
+                    "Application was canceled because an earlier "
+                    "proposal could not be applied."
+                )
+
             else:
 
                 st.info(
@@ -575,9 +672,59 @@ if approved_proposals:
 
                 st.session_state.application_results = results
 
-                st.success(
-                    "Application process completed."
+                # Update proposal statuses using application results.
+
+                result_by_id = {
+                    result["proposal_id"]: result
+                    for result in results
+                    if isinstance(result, dict)
+                    and result.get("proposal_id")
+                }
+
+                for proposal in st.session_state.proposals:
+
+                    proposal_id = proposal.get("proposal_id")
+
+                    if proposal_id in result_by_id:
+
+                        application_result = result_by_id[
+                            proposal_id
+                        ]
+
+                        proposal["status"] = (
+                            application_result["status"]
+                        )
+
+                succeeded = sum(
+                    1 for result in results
+                    if result.get("status") == "SUCCEEDED"
                 )
+
+                failed = sum(
+                    1 for result in results
+                    if result.get("status") == "FAILED"
+                )
+
+                canceled = sum(
+                    1 for result in results
+                    if result.get("status") == "CANCELED"
+                )
+
+                if failed or canceled:
+
+                    st.warning(
+                        f"Application finished with issues. "
+                        f"Successful: {succeeded}, "
+                        f"Failed: {failed}, "
+                        f"Canceled: {canceled}."
+                    )
+
+                else:
+
+                    st.success(
+                        f"Successfully applied {succeeded} "
+                        "documentation proposal(s)."
+                    )
 
                 st.rerun()
 

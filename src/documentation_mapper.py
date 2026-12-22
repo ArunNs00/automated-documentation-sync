@@ -1,3 +1,4 @@
+
 """Map changed source files to configured Markdown documentation files."""
 
 from __future__ import annotations
@@ -14,11 +15,23 @@ class MappingConfigurationError(RuntimeError):
 
 def _project_path(project_directory: str | os.PathLike[str]) -> Path:
     """Resolve and validate the project directory."""
-    path = Path(project_directory).resolve(strict=False)
-    if not path.is_dir():
+    try:
+        path = Path(project_directory).resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as error:
         raise MappingConfigurationError(
-            f"Project directory does not exist or is not a directory: {path}"
-        )
+            f"Could not resolve project directory: {error}"
+        ) from error
+
+    try:
+        if not path.is_dir():
+            raise MappingConfigurationError(
+                f"Project directory does not exist or is not a directory: {path}"
+            )
+    except OSError as error:
+        raise MappingConfigurationError(
+            f"Could not inspect project directory: {error}"
+        ) from error
+
     return path
 
 
@@ -28,11 +41,18 @@ def _normalize_path(value: object, description: str) -> str:
         raise MappingConfigurationError(f"{description} must be a string")
 
     value = value.strip().replace("\\", "/")
+
     if not value:
         raise MappingConfigurationError(f"{description} cannot be empty")
 
+    if "\x00" in value:
+        raise MappingConfigurationError(
+            f"{description} cannot contain a null character"
+        )
+
     posix_path = PurePosixPath(value)
     windows_path = PureWindowsPath(value)
+
     if (
         posix_path.is_absolute()
         or windows_path.is_absolute()
@@ -42,14 +62,17 @@ def _normalize_path(value: object, description: str) -> str:
             f"{description} must be project-relative, not absolute or "
             f"drive-relative: {value}"
         )
+
     if ".." in posix_path.parts:
         raise MappingConfigurationError(
             f"{description} cannot contain parent traversal: {value}"
         )
 
     normalized = posix_path.as_posix().strip("/")
-    if not normalized:
+
+    if not normalized or normalized == ".":
         raise MappingConfigurationError(f"{description} cannot be empty")
+
     return normalized
 
 
@@ -57,26 +80,38 @@ def _path_key(relative_path: str) -> str:
     """Return a comparison key that is case-insensitive on Windows."""
     if os.name == "nt":
         return relative_path.casefold()
+
     return relative_path
 
 
 def _resolved_safe_path(project_path: Path, relative_path: str) -> Path:
-    """Resolve a path, reject symlinks, and require containment."""
+    """Resolve a path, reject symlinks, and require project containment."""
     current = project_path
-    for part in PurePosixPath(relative_path).parts:
-        current = current / part
-        if current.is_symlink():
-            raise MappingConfigurationError(
-                f"Symlinks are not allowed for mapped path: {relative_path}"
-            )
 
-    resolved = (project_path / relative_path).resolve(strict=False)
     try:
+        for part in PurePosixPath(relative_path).parts:
+            current = current / part
+
+            if current.is_symlink():
+                raise MappingConfigurationError(
+                    f"Symlinks are not allowed for mapped path: {relative_path}"
+                )
+
+        resolved = (project_path / relative_path).resolve(strict=False)
+
         resolved.relative_to(project_path)
+
+    except MappingConfigurationError:
+        raise
     except ValueError as error:
         raise MappingConfigurationError(
             f"Mapped path resolves outside the project directory: {relative_path}"
         ) from error
+    except (OSError, RuntimeError) as error:
+        raise MappingConfigurationError(
+            f"Could not safely resolve mapped path {relative_path}: {error}"
+        ) from error
+
     return resolved
 
 
@@ -86,10 +121,9 @@ def validate_mapping_config(
 ) -> dict[str, str]:
     """Validate an exact source-to-Markdown dictionary.
 
-    The mapping must contain project-relative paths. Every source path
-    maps to one documentation path, and each documentation target has
-    only one source. Duplicate source paths and duplicate targets are
-    rejected.
+    Every source path maps to one documentation path. Each documentation
+    target can be assigned to only one source. Duplicate or conflicting
+    mappings are rejected.
     """
     if type(mapping_config) is not dict:
         raise MappingConfigurationError(
@@ -97,6 +131,7 @@ def validate_mapping_config(
         )
 
     project_path = _project_path(project_directory)
+
     validated: dict[str, str] = {}
     source_keys: set[str] = set()
     documentation_keys: dict[str, str] = {}
@@ -120,6 +155,7 @@ def validate_mapping_config(
             raise MappingConfigurationError(
                 f"Duplicate source mapping: {source}"
             )
+
         if documentation_key in documentation_keys:
             first_source = documentation_keys[documentation_key]
             raise MappingConfigurationError(
@@ -141,8 +177,13 @@ def _changed_source_path(change: object) -> str:
     """Get file_path from a change record or accept a path string."""
     if isinstance(change, str):
         return _normalize_path(change, "Changed source path")
+
     if isinstance(change, Mapping) and "file_path" in change:
-        return _normalize_path(change["file_path"], "Changed source path")
+        return _normalize_path(
+            change["file_path"],
+            "Changed source path",
+        )
+
     raise MappingConfigurationError(
         "Changed source entries must be path strings or dictionaries "
         "containing file_path"
@@ -178,11 +219,10 @@ def map_changed_files(
     """Map changed source files to documentation and report file status.
 
     Results use status values mapped, missing, unreadable, or unmapped.
-    Missing files are reported only and are never created.
+    Missing documentation files are reported and never automatically created.
 
-    Source files do not need to exist. The mapper reports unmapped and
-    mapped documentation results based on the changed source paths and
-    does not require or check source-file existence.
+    Source files do not need to exist. Mapping is based on the changed
+    source paths and configured mapping entries.
     """
     project_path = _project_path(project_directory)
     mappings = validate_mapping_config(project_path, mapping_config)
@@ -197,26 +237,24 @@ def map_changed_files(
                 "changed_files must be a path or iterable of changed files"
             ) from error
 
+    mapping_lookup = {
+        _path_key(source): documentation
+        for source, documentation in mappings.items()
+    }
+
     results: list[dict[str, object]] = []
     seen_sources: set[str] = set()
 
     for change in changes:
         source = _changed_source_path(change)
         source_key = _path_key(source)
+
         if source_key in seen_sources:
             continue
+
         seen_sources.add(source_key)
 
-        documentation = mappings.get(source)
-        if documentation is None:
-            documentation = next(
-                (
-                    target
-                    for source_name, target in mappings.items()
-                    if _path_key(source_name) == source_key
-                ),
-                None,
-            )
+        documentation = mapping_lookup.get(source_key)
 
         if documentation is None:
             results.append(
@@ -239,6 +277,7 @@ def map_changed_files(
 
         try:
             documentation_stat = documentation_full_path.stat()
+
         except FileNotFoundError:
             results.append(
                 _result(
@@ -252,6 +291,7 @@ def map_changed_files(
                 )
             )
             continue
+
         except PermissionError as error:
             results.append(
                 _result(
@@ -266,6 +306,7 @@ def map_changed_files(
                 )
             )
             continue
+
         except OSError as error:
             results.append(
                 _result(
@@ -297,6 +338,21 @@ def map_changed_files(
 
         try:
             documentation_full_path.read_text(encoding="utf-8")
+
+        except FileNotFoundError:
+            results.append(
+                _result(
+                    source,
+                    documentation,
+                    "missing",
+                    False,
+                    False,
+                    False,
+                    f"Documentation file disappeared while being read: "
+                    f"{documentation}",
+                )
+            )
+
         except UnicodeDecodeError:
             results.append(
                 _result(
@@ -309,6 +365,7 @@ def map_changed_files(
                     f"Documentation file is not valid UTF-8: {documentation}",
                 )
             )
+
         except PermissionError as error:
             results.append(
                 _result(
@@ -322,6 +379,7 @@ def map_changed_files(
                     f"{documentation}: {error}",
                 )
             )
+
         except OSError as error:
             results.append(
                 _result(
@@ -331,9 +389,11 @@ def map_changed_files(
                     False,
                     True,
                     False,
-                    f"Could not read documentation file {documentation}: {error}",
+                    f"Could not read documentation file "
+                    f"{documentation}: {error}",
                 )
             )
+
         else:
             results.append(
                 _result(

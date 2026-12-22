@@ -1,3 +1,4 @@
+
 """Beginner-friendly tests for documentation mapping."""
 
 from __future__ import annotations
@@ -22,7 +23,11 @@ def make_project(tmp_path: Path) -> Path:
     return project
 
 
-def write_text(project: Path, relative_path: str, content: str = "# Test\n") -> Path:
+def write_text(
+    project: Path,
+    relative_path: str,
+    content: str = "# Test\n",
+) -> Path:
     """Write a UTF-8 file and create parent directories."""
     file_path = project / relative_path
     file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,7 +118,9 @@ def test_unmapped_changed_source_file(tmp_path: Path) -> None:
     ]
 
 
-def test_changed_file_dictionary_containing_file_path(tmp_path: Path) -> None:
+def test_changed_file_dictionary_containing_file_path(
+    tmp_path: Path,
+) -> None:
     project = make_project(tmp_path)
     write_text(project, "docs/change_detector.md")
 
@@ -140,7 +147,9 @@ def test_changed_file_path_supplied_as_string(tmp_path: Path) -> None:
     assert result[0]["status"] == "mapped"
 
 
-def test_duplicate_documentation_targets_are_rejected(tmp_path: Path) -> None:
+def test_duplicate_documentation_targets_are_rejected(
+    tmp_path: Path,
+) -> None:
     project = make_project(tmp_path)
 
     with pytest.raises(MappingConfigurationError, match="Conflicting mapping"):
@@ -286,7 +295,11 @@ def test_resolved_path_outside_project_is_rejected(
 
     original_resolve = Path.resolve
 
-    def fake_resolve(path: Path, *args: object, **kwargs: object) -> Path:
+    def fake_resolve(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ) -> Path:
         if path.name == "change_detector.py":
             return outside / "change_detector.py"
         return original_resolve(path, *args, **kwargs)
@@ -348,6 +361,13 @@ def test_symlink_parent_directory_is_rejected(tmp_path: Path) -> None:
     if not can_create_symlinks(outside_directory, linked_directory):
         pytest.skip("Symlinks are not supported in this environment")
 
+    # The helper checks symlink support and removes its test symlink.
+    # Re-create the actual symlink so the mapper can detect it.
+    linked_directory.symlink_to(
+        outside_directory,
+        target_is_directory=True,
+    )
+
     with pytest.raises(MappingConfigurationError, match="Symlinks"):
         validate_mapping_config(
             project,
@@ -355,7 +375,9 @@ def test_symlink_parent_directory_is_rejected(tmp_path: Path) -> None:
         )
 
 
-def test_directory_documentation_target_is_unreadable(tmp_path: Path) -> None:
+def test_directory_documentation_target_is_unreadable(
+    tmp_path: Path,
+) -> None:
     project = make_project(tmp_path)
     (project / "docs").mkdir()
     (project / "docs" / "change_detector.md").mkdir()
@@ -371,7 +393,9 @@ def test_directory_documentation_target_is_unreadable(tmp_path: Path) -> None:
     assert result[0]["readable"] is False
 
 
-def test_invalid_utf8_documentation_is_unreadable(tmp_path: Path) -> None:
+def test_invalid_utf8_documentation_is_unreadable(
+    tmp_path: Path,
+) -> None:
     project = make_project(tmp_path)
     write_text(project, "docs/change_detector.md")
     (project / "docs" / "change_detector.md").write_bytes(b"\xff")
@@ -395,7 +419,11 @@ def test_permission_error_inspecting_documentation_is_unreadable(
 
     original_stat = Path.stat
 
-    def fake_stat(path: Path, *args: object, **kwargs: object):
+    def fake_stat(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ):
         if (
             path == documentation
             and kwargs.get("follow_symlinks", True) is not False
@@ -424,7 +452,11 @@ def test_permission_error_reading_documentation_is_unreadable(
 
     original_read_text = Path.read_text
 
-    def fake_read_text(path: Path, *args: object, **kwargs: object):
+    def fake_read_text(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ):
         if path == documentation:
             raise PermissionError("test read denied")
         return original_read_text(path, *args, **kwargs)
@@ -456,7 +488,9 @@ def test_source_files_do_not_need_to_exist(tmp_path: Path) -> None:
     assert result[0]["status"] == "mapped"
 
 
-def test_filename_containing_spaces_is_supported(tmp_path: Path) -> None:
+def test_filename_containing_spaces_is_supported(
+    tmp_path: Path,
+) -> None:
     project = make_project(tmp_path)
     write_text(project, "docs/change detector.md")
 
@@ -469,9 +503,15 @@ def test_filename_containing_spaces_is_supported(tmp_path: Path) -> None:
     assert result[0]["status"] == "mapped"
 
 
-def test_mapper_does_not_create_or_modify_files(tmp_path: Path) -> None:
+def test_mapper_does_not_create_or_modify_files(
+    tmp_path: Path,
+) -> None:
     project = make_project(tmp_path)
-    documentation = write_text(project, "docs/change_detector.md", "# Original\n")
+    documentation = write_text(
+        project,
+        "docs/change_detector.md",
+        "# Original\n",
+    )
     original_content = documentation.read_bytes()
 
     map_changed_files(
@@ -482,3 +522,126 @@ def test_mapper_does_not_create_or_modify_files(tmp_path: Path) -> None:
 
     assert documentation.read_bytes() == original_content
     assert not (project / "docs" / "missing.md").exists()
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {"src/\x00module.py": "docs/module.md"},
+        {"src/module.py": "docs/\x00module.md"},
+    ],
+)
+def test_null_characters_in_mapping_paths_are_rejected(
+    tmp_path: Path,
+    mapping: dict,
+) -> None:
+    project = make_project(tmp_path)
+
+    with pytest.raises(
+        MappingConfigurationError,
+        match="null character",
+    ):
+        validate_mapping_config(project, mapping)
+
+
+def test_invalid_changed_file_entry_is_rejected(
+    tmp_path: Path,
+) -> None:
+    project = make_project(tmp_path)
+
+    with pytest.raises(
+        MappingConfigurationError,
+        match="Changed source entries",
+    ):
+        map_changed_files(
+            project,
+            [123],
+            {},
+        )
+
+
+def test_non_iterable_changed_files_input_is_rejected(
+    tmp_path: Path,
+) -> None:
+    project = make_project(tmp_path)
+
+    with pytest.raises(
+        MappingConfigurationError,
+        match="changed_files must be a path or iterable",
+    ):
+        map_changed_files(
+            project,
+            123,
+            {},
+        )
+
+
+def test_documentation_disappearing_during_read_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(tmp_path)
+    documentation = write_text(
+        project,
+        "docs/change_detector.md",
+    )
+
+    original_read_text = Path.read_text
+
+    def fake_read_text(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ) -> str:
+        if path == documentation:
+            raise FileNotFoundError("test file disappeared")
+
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    result = map_changed_files(
+        project,
+        ["src/change_detector.py"],
+        {"src/change_detector.py": "docs/change_detector.md"},
+    )
+
+    assert result[0]["status"] == "missing"
+    assert result[0]["exists"] is False
+    assert result[0]["readable"] is False
+
+
+def test_os_error_reading_documentation_is_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = make_project(tmp_path)
+    documentation = write_text(
+        project,
+        "docs/change_detector.md",
+    )
+
+    original_read_text = Path.read_text
+
+    def fake_read_text(
+        path: Path,
+        *args: object,
+        **kwargs: object,
+    ) -> str:
+        if path == documentation:
+            raise OSError("test disk read failure")
+
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    result = map_changed_files(
+        project,
+        ["src/change_detector.py"],
+        {"src/change_detector.py": "docs/change_detector.md"},
+    )
+
+    assert result[0]["status"] == "unreadable"
+    assert result[0]["exists"] is True
+    assert result[0]["readable"] is False
+    assert "test disk read failure" in str(result[0]["message"])

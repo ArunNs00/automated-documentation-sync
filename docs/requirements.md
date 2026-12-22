@@ -127,3 +127,27 @@ Markdown documentation updates.
 - **Duplicate or conflicting mappings:** Reject configuration loading
   and report the conflicting source and target paths. Do not generate
   documentation updates until mappings are corrected.
+- ## 7. User Story
+
+As a software developer or QA engineer,
+I want to detect changes in source-code files and receive
+corresponding Markdown documentation update proposals,
+so that technical documentation remains synchronized
+with the source code while retaining human approval.
+## 8. Acceptance Criteria
+
+- Detect staged, unstaged, and supported untracked source files.
+- Ignore deleted, renamed, and binary files in version one.
+- Map each supported source file to exactly one Markdown document.
+- Generate deterministic documentation proposals.
+- Preserve existing documentation content where possible.
+- Validate proposals before approval.
+- Allow individual approval and rejection.
+- Never apply rejected or unapproved proposals.
+- Detect stale documentation before writing.
+- Apply approved changes safely.
+- Maintain audit records for proposal decisions and operations.
+- Handle missing files, invalid paths, encoding errors,
+  permission errors, and failed writes safely.
+- Pass the automated Pytest suite.
+

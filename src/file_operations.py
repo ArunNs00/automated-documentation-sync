@@ -1,21 +1,26 @@
-"""Initial validation-only file operations for approved documentation proposals."""
+
+"""Safely apply approved documentation proposals and record application audits."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
-import re
 import stat
-import sys
-import sys
 import tempfile
-import time
-import json
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Iterator
+from typing import Any
+
+from src.approval_service import (
+    ApprovalError,
+    AuditError,
+    _audit_file_path,
+    _audit_lock,
+    _proposal_id,
+    _read_audit_decisions,
+)
 
 
 class FileOperationError(RuntimeError):
@@ -34,6 +39,10 @@ REQUIRED_PROPOSAL_FIELDS = frozenset(
     }
 )
 
+_SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
+
+_APPLICATION_STATUSES = {"SUCCEEDED", "FAILED", "CANCELED"}
+
 
 def _project_path(project_directory: object) -> Path:
     """Validate and resolve an existing project directory."""
@@ -43,7 +52,9 @@ def _project_path(project_directory: object) -> Path:
         )
 
     try:
-        project_path = Path(project_directory).expanduser().resolve(strict=True)
+        project_path = Path(project_directory).expanduser().resolve(
+            strict=True
+        )
     except (TypeError, OSError, RuntimeError) as error:
         raise FileOperationError(
             f"Could not resolve project_directory: {error}"
@@ -53,37 +64,48 @@ def _project_path(project_directory: object) -> Path:
         raise FileOperationError(
             "project_directory must be an existing directory"
         )
+
     return project_path
 
 
-def _normalize_relative_path(value: object, description: str) -> str:
+def _normalize_relative_path(
+    value: object,
+    description: str,
+) -> str:
     """Normalize and validate a project-relative path."""
     if not isinstance(value, str):
         raise ValueError(f"{description} must be a string")
 
     value = value.strip().replace("\\", "/")
-    if not value:
-        raise ValueError(f"{description} cannot be empty")
+
+    if not value or "\x00" in value:
+        raise ValueError(
+            f"{description} must be a non-empty path without null characters"
+        )
 
     posix_path = PurePosixPath(value)
     windows_path = PureWindowsPath(value)
+
     if (
         posix_path.is_absolute()
         or windows_path.is_absolute()
         or windows_path.drive
     ):
         raise ValueError(
-            f"{description} must be project-relative, not absolute or "
-            "drive-relative"
+            f"{description} must be project-relative, not absolute "
+            "or drive-relative"
         )
+
     if ".." in posix_path.parts:
         raise ValueError(
             f"{description} cannot contain parent traversal"
         )
 
     normalized = posix_path.as_posix().strip("/")
-    if not normalized:
+
+    if not normalized or normalized == ".":
         raise ValueError(f"{description} cannot be empty")
+
     return normalized
 
 
@@ -91,241 +113,38 @@ def _application_audit_path(
     project_path: Path,
     audit_path: str | os.PathLike[str] | None,
 ) -> Path:
-    """Resolve and validate the separate application audit file."""
-    if audit_path is None:
-        audit_file = (
-            project_path / ".automated-doc-sync" / "application_audit.jsonl"
-        )
-        lexical_audit = audit_file
-    else:
-        if not isinstance(audit_path, (str, os.PathLike)):
-            raise ValueError("audit_path must be a string or path-like object")
-        try:
-            supplied = Path(audit_path).expanduser()
-            lexical_audit = (
-                supplied
-                if supplied.is_absolute()
-                else project_path / supplied
-            )
-        except (TypeError, OSError, RuntimeError) as error:
-            raise ValueError(f"Invalid audit_path: {error}") from error
-
+    """Resolve the shared project audit file."""
     try:
-        relative = lexical_audit.relative_to(project_path)
-    except ValueError as error:
-        try:
-            lexical_audit.resolve(strict=False).relative_to(project_path)
-        except (OSError, RuntimeError, ValueError):
-            pass
-        raise ValueError(
-            "audit_path must remain inside project_directory"
-        ) from error
-
-    current = project_path
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(
-                f"Audit path or parent directory cannot be a symlink: {current}"
-            )
-
-    try:
-        audit_file = lexical_audit.resolve(strict=False)
-        audit_file.relative_to(project_path)
-    except (OSError, RuntimeError, ValueError) as error:
-        raise ValueError(
-            "audit_path must remain inside project_directory"
-        ) from error
-
-    current = project_path
-    for part in audit_file.relative_to(project_path).parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(
-                f"Audit path or parent directory cannot be a symlink: {current}"
-            )
-
-    if audit_file.exists():
-        if audit_file.is_symlink():
-            raise ValueError("Application audit file cannot be a symlink")
-        if audit_file.is_dir():
-            raise ValueError(
-                f"Application audit path is a directory: {audit_file}"
-            )
-        try:
-            audit_stat = audit_file.stat()
-        except OSError as error:
-            raise ValueError(
-                f"Could not inspect application audit file: {error}"
-            ) from error
-        if not stat.S_ISREG(audit_stat.st_mode):
-            raise ValueError(
-                f"Application audit target is not a regular file: {audit_file}"
-            )
-
-    return audit_file
+        return _audit_file_path(project_path, audit_path)
+    except (AuditError, ApprovalError, OSError, ValueError) as error:
+        raise ValueError(str(error)) from error
 
 
-def _safe_open_flags(base_flags: int) -> int:
-    """Add no-follow and close-on-exec flags when supported."""
-    flags = base_flags
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    if hasattr(os, "O_CLOEXEC"):
-        flags |= os.O_CLOEXEC
-    return flags
-
-
-@contextmanager
-def _application_audit_lock(audit_file: Path) -> Iterator[None]:
-    """Lock the application audit file across read-check-append operations."""
-    try:
-        audit_file.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise OSError(
-            f"Could not create application audit directory: {error}"
-        ) from error
-
-    lock_file = audit_file.with_name(audit_file.name + ".lock")
-    if lock_file.is_symlink():
-        raise OSError("Application audit lock file cannot be a symlink")
-
-    try:
-        lock_fd = os.open(
-            lock_file,
-            _safe_open_flags(os.O_RDWR | os.O_CREAT),
-            0o600,
-        )
-    except OSError as error:
-        raise OSError(
-            f"Could not open application audit lock file: {error}"
-        ) from error
-
-    locked = False
-    try:
-        lock_stat = os.fstat(lock_fd)
-        if not stat.S_ISREG(lock_stat.st_mode):
-            raise OSError("Application audit lock is not a regular file")
-
-        if os.name == "nt":
-            try:
-                import msvcrt
-
-                if lock_stat.st_size == 0:
-                    try:
-                        written = os.write(lock_fd, b"\0")
-                        if written != 1:
-                            raise OSError(
-                                "Could not initialize application audit lock"
-                            )
-                        os.lseek(lock_fd, 0, os.SEEK_SET)
-                    except OSError as error:
-                        raise OSError(
-                            f"Could not initialize application audit lock: "
-                            f"{lock_file}"
-                        ) from error
-                lock_error: OSError | None = None
-                for _attempt in range(100):
-                    try:
-                        msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
-                        locked = True
-                        break
-                    except OSError as error:
-                        lock_error = error
-                        time.sleep(0.05)
-                if not locked:
-                    if lock_error is not None:
-                        raise OSError(
-                            f"Could not acquire application audit lock: "
-                            f"{lock_file}"
-                        ) from lock_error
-                    raise OSError(
-                        f"Could not acquire application audit lock: {lock_file}"
-                    )
-            except ImportError as error:
-                raise OSError(
-                    "Windows application audit locking is unavailable"
-                ) from error
-        else:
-            try:
-                import fcntl
-
-                for _attempt in range(100):
-                    try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        locked = True
-                        break
-                    except (BlockingIOError, InterruptedError):
-                        time.sleep(0.05)
-                    except OSError as error:
-                        raise OSError(
-                            f"Could not acquire application audit lock: "
-                            f"{lock_file}"
-                        ) from error
-            except ImportError as error:
-                raise OSError(
-                    "Unix application audit locking is unavailable"
-                ) from error
-
-        if not locked:
-            raise OSError("Could not acquire application audit lock")
-
-        yield
-    finally:
-        primary_exception = sys.exc_info()[0]
-        cleanup_errors: list[str] = []
-        if locked:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    os.lseek(lock_fd, 0, os.SEEK_SET)
-                    msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            except (OSError, ImportError) as error:
-                cleanup_errors.append(f"unlock failed: {error}")
-        try:
-            os.close(lock_fd)
-        except OSError as error:
-            cleanup_errors.append(f"lock descriptor close failed: {error}")
-
-        if primary_exception is None and cleanup_errors:
-            detail = "; ".join(cleanup_errors)
-            raise OSError(
-                f"Application audit lock cleanup failed: {detail}"
-            )
-        if primary_exception is not None and cleanup_errors:
-            detail = "; ".join(cleanup_errors)
-            try:
-                active_exception = sys.exc_info()[1]
-                if active_exception is not None:
-                    setattr(
-                        active_exception,
-                        "audit_cleanup_errors",
-                        detail,
-                    )
-            except (AttributeError, RuntimeError):
-                pass
+def _application_audit_lock(audit_file: Path):
+    """Use the same lock as approval_service for the shared audit file."""
+    return _audit_lock(audit_file)
 
 
 def _safe_documentation_target(
     project_path: Path,
     documentation_path: object,
 ) -> Path:
-    """Resolve a documentation target and reject unsafe paths or files."""
+    """Resolve a Markdown target and reject unsafe paths and symlinks."""
     relative_path = _normalize_relative_path(
         documentation_path,
         "documentation_path",
     )
+
     if not relative_path.lower().endswith(".md"):
-        raise ValueError("documentation_path must point to a Markdown file")
+        raise ValueError(
+            "documentation_path must point to a Markdown file"
+        )
 
     current = project_path
+
     for part in PurePosixPath(relative_path).parts:
         current = current / part
+
         if current.is_symlink():
             raise ValueError(
                 f"Symlinks are not allowed for documentation path: "
@@ -334,28 +153,18 @@ def _safe_documentation_target(
 
     try:
         target = (project_path / relative_path).resolve(strict=False)
-    except (OSError, RuntimeError) as error:
-        raise ValueError(
-            f"Could not resolve documentation path: {relative_path}"
-        ) from error
-
-    try:
         target.relative_to(project_path)
-    except ValueError as error:
+    except (OSError, RuntimeError, ValueError) as error:
         raise ValueError(
-            f"Documentation path is outside the project directory: "
-            f"{relative_path}"
+            f"Documentation path is outside the project or cannot "
+            f"be resolved: {relative_path}"
         ) from error
-
-    if target.is_symlink():
-        raise ValueError(
-            f"Symlinks are not allowed for documentation path: {relative_path}"
-        )
 
     if not target.exists():
         raise ValueError(
             f"Documentation file does not exist: {relative_path}"
         )
+
     if target.is_dir():
         raise ValueError(
             f"Documentation target is a directory: {relative_path}"
@@ -363,7 +172,7 @@ def _safe_documentation_target(
 
     try:
         target_stat = target.stat()
-    except (PermissionError, OSError) as error:
+    except OSError as error:
         raise ValueError(
             f"Could not inspect documentation file {relative_path}: {error}"
         ) from error
@@ -379,7 +188,7 @@ def _safe_documentation_target(
 def _read_documentation_target(
     target: Path,
 ) -> tuple[bytes, str, str]:
-    """Read raw bytes, strict UTF-8 text, and the exact raw-file SHA-256."""
+    """Read raw bytes, strict UTF-8 text, and SHA-256."""
     try:
         raw_content = target.read_bytes()
     except PermissionError as error:
@@ -388,7 +197,7 @@ def _read_documentation_target(
         ) from error
     except OSError as error:
         raise OSError(
-            f"Could not read documentation file: {target}"
+            f"Could not read documentation file: {target}: {error}"
         ) from error
 
     if b"\x00" in raw_content:
@@ -408,11 +217,12 @@ def _read_documentation_target(
         ) from error
 
     content_hash = hashlib.sha256(raw_content).hexdigest()
+
     return raw_content, text_content, content_hash
 
 
 def _writable_target(target: Path) -> bool:
-    """Return True when the target is writable by the current process."""
+    """Return whether the current process can write to the target."""
     try:
         return target.is_file() and os.access(target, os.W_OK)
     except OSError:
@@ -420,7 +230,7 @@ def _writable_target(target: Path) -> bool:
 
 
 def _detected_newline(raw_content: bytes) -> str:
-    """Use CRLF when present, otherwise LF."""
+    """Detect the existing file's newline convention."""
     return "\r\n" if b"\r\n" in raw_content else "\n"
 
 
@@ -428,8 +238,13 @@ def _convert_proposed_newlines(
     proposed_content: str,
     newline: str,
 ) -> str:
-    """Convert proposed text to the target file's newline style."""
-    normalized = proposed_content.replace("\r\n", "\n").replace("\r", "\n")
+    """Convert proposed content to the target's newline convention."""
+    normalized = (
+        proposed_content
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+
     return normalized.replace("\n", newline)
 
 
@@ -440,11 +255,18 @@ def _atomic_replace(
     original_hash: str,
     relative_path: str,
 ) -> None:
-    """Atomically replace a target after a final set of safety checks."""
+    """Safely replace a Markdown file using a temporary file."""
     temporary_path: Path | None = None
+    operation_error: Exception | None = None
 
     try:
+        target = _safe_documentation_target(
+            project_path,
+            relative_path,
+        )
+
         target_stat = target.stat()
+
         if not stat.S_ISREG(target_stat.st_mode):
             raise ValueError(
                 f"Documentation target is not a regular file: {relative_path}"
@@ -455,37 +277,20 @@ def _atomic_replace(
                 f"Documentation file is not writable: {relative_path}"
             )
 
-        raw_content = target.read_bytes()
-        try:
-            text_content = raw_content.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise UnicodeDecodeError(
-                error.encoding,
-                error.object,
-                error.start,
-                error.end,
-                f"Documentation file is not valid UTF-8: {relative_path}",
-            ) from error
+        raw_content, _, current_hash = _read_documentation_target(target)
 
-        if b"\x00" in raw_content:
-            raise ValueError(
-                f"Documentation file appears to be binary: {relative_path}"
-            )
-
-        final_hash = hashlib.sha256(raw_content).hexdigest()
-        if final_hash.lower() != original_hash.lower():
+        if current_hash.lower() != original_hash.lower():
             raise RuntimeError("STALE")
 
-        _ = text_content
         newline = _detected_newline(raw_content)
+
         replacement_text = _convert_proposed_newlines(
             proposed_content,
             newline,
         )
+
         replacement_bytes = replacement_text.encode("utf-8")
 
-        file_descriptor: int | None = None
-        temporary_path = None
         try:
             file_descriptor, temporary_name = tempfile.mkstemp(
                 prefix=".automated-doc-sync-",
@@ -493,52 +298,55 @@ def _atomic_replace(
                 dir=target.parent,
             )
             temporary_path = Path(temporary_name)
+
         except OSError as error:
             raise OSError(
                 f"Could not create temporary file: {error}"
             ) from error
 
-        try:
-            temporary_file = os.fdopen(file_descriptor, "wb")
-            file_descriptor = None
-        except (OSError, ValueError) as error:
-            if file_descriptor is not None:
-                try:
-                    os.close(file_descriptor)
-                except OSError:
-                    raise OSError(
-                        f"Could not open temporary file and could not close "
-                        f"its descriptor: {error}"
-                    ) from error
-                file_descriptor = None
-            raise OSError(
-                f"Could not open temporary file for writing: {error}"
-            ) from error
+        temporary_file = None
 
         try:
-            with temporary_file:
-                temporary_file.write(replacement_bytes)
-                temporary_file.flush()
-                os.fsync(temporary_file.fileno())
-        except (OSError, ValueError) as error:
+            temporary_file = os.fdopen(file_descriptor, "wb")
+            temporary_file.write(replacement_bytes)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+
+        except (OSError, ValueError, TypeError) as error:
             raise OSError(
                 f"Could not write temporary replacement file: {error}"
             ) from error
 
-        os.chmod(temporary_path, stat.S_IMODE(target_stat.st_mode))
+        finally:
+            if temporary_file is not None:
+                temporary_file.close()
+            else:
+                try:
+                    os.close(file_descriptor)
+                except OSError:
+                    pass
+
+        os.chmod(
+            temporary_path,
+            stat.S_IMODE(target_stat.st_mode),
+        )
 
         final_target = _safe_documentation_target(
             project_path,
             relative_path,
         )
+
         if final_target != target:
             raise ValueError(
-                f"Documentation path changed before replacement: {relative_path}"
+                f"Documentation path changed before replacement: "
+                f"{relative_path}"
             )
 
-        final_raw = final_target.read_bytes()
-        if hashlib.sha256(final_raw).hexdigest().lower() != original_hash.lower():
+        _, _, final_hash = _read_documentation_target(final_target)
+
+        if final_hash.lower() != original_hash.lower():
             raise RuntimeError("STALE")
+
         if not stat.S_ISREG(final_target.stat().st_mode):
             raise ValueError(
                 f"Documentation target is not a regular file: {relative_path}"
@@ -546,30 +354,31 @@ def _atomic_replace(
 
         os.replace(temporary_path, final_target)
         temporary_path = None
-    finally:
-        cleanup_errors: list[str] = []
-        if temporary_path is not None:
-            try:
-                temporary_path.unlink(missing_ok=True)
-            except OSError as error:
-                cleanup_errors.append(
-                    f"temporary file cleanup failed: "
-                    f"{temporary_path}: {error}"
-                )
-        if cleanup_errors:
-            detail = "; ".join(cleanup_errors)
-            primary_exception = sys.exc_info()[1]
-            if primary_exception is not None:
-                try:
-                    existing = getattr(primary_exception, "cleanup_errors", None)
-                    if isinstance(existing, list):
-                        existing.append(detail)
-                    else:
-                        setattr(primary_exception, "cleanup_errors", [detail])
-                except (AttributeError, RuntimeError):
-                    pass
-            else:
-                raise OSError(detail)
+
+    except Exception as error:
+        operation_error = error
+
+    cleanup_error: OSError | None = None
+
+    if temporary_path is not None:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError as error:
+            cleanup_error = error
+
+    if operation_error is not None:
+        if cleanup_error is not None:
+            raise OSError(
+                f"{operation_error}; temporary file cleanup also failed: "
+                f"{cleanup_error}"
+            ) from operation_error
+
+        raise operation_error
+
+    if cleanup_error is not None:
+        raise OSError(
+            f"Temporary file cleanup failed: {cleanup_error}"
+        ) from cleanup_error
 
 
 def _result(
@@ -580,10 +389,11 @@ def _result(
     audit_status: str = "NOT_RUN",
     audit_error: str | None = None,
 ) -> dict[str, object]:
-    """Create a new, consistently shaped application result."""
+    """Create a consistently structured application result."""
     proposal_id = proposal.get("proposal_id")
     source_path = proposal.get("source_path")
     documentation_path = proposal.get("documentation_path")
+
     return {
         "proposal_id": (
             proposal_id if isinstance(proposal_id, str) else ""
@@ -592,7 +402,9 @@ def _result(
             source_path if isinstance(source_path, str) else ""
         ),
         "documentation_path": (
-            documentation_path if isinstance(documentation_path, str) else ""
+            documentation_path
+            if isinstance(documentation_path, str)
+            else ""
         ),
         "status": status,
         "error_code": error_code,
@@ -602,52 +414,18 @@ def _result(
     }
 
 
-def _cleanup_error_detail(error: BaseException) -> str:
-    """Return attached temporary cleanup diagnostics, if present."""
-    cleanup_errors = getattr(error, "cleanup_errors", None)
-    if isinstance(cleanup_errors, list):
-        return "; ".join(str(item) for item in cleanup_errors)
-    return ""
-
-
-def _with_cleanup_detail(message: str, cleanup_detail: str) -> str:
-    """Append temporary cleanup details without replacing the primary message."""
-    if cleanup_detail:
-        return f"{message}; {cleanup_detail}"
-    return message
-
-
-def _validate_application_audit_log(audit_file: Path) -> None:
-    """Fail closed if an existing application audit log is malformed."""
-    if not audit_file.exists():
-        return
-    if audit_file.is_symlink():
-        raise OSError("Application audit file cannot be a symlink")
-    if audit_file.is_dir():
-        raise OSError("Application audit target is a directory")
-
-    try:
-        raw = audit_file.read_bytes()
-    except OSError as error:
-        raise OSError(
-            f"Could not read application audit file: {error}"
-        ) from error
-
-    if b"\x00" in raw:
-        raise OSError("Application audit file is binary")
-    if raw and not raw.endswith(b"\n"):
-        raise OSError(
-            "Application audit log has an incomplete final JSONL record"
+def _validate_application_record(
+    record: object,
+    line_number: int,
+) -> None:
+    """Validate the schema and consistency of one application audit event."""
+    if type(record) is not dict:
+        raise ValueError(
+            f"Invalid application audit record on line {line_number}"
         )
 
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise OSError(
-            "Application audit file is not valid UTF-8"
-        ) from error
-
-    allowed_fields = {
+    required_fields = {
+        "event_type",
         "proposal_id",
         "source_path",
         "documentation_path",
@@ -658,118 +436,123 @@ def _validate_application_audit_log(audit_file: Path) -> None:
         "audit_status",
     }
 
-    for line_number, line in enumerate(text.splitlines(), start=1):
-        if not line.strip():
-            raise OSError(
-                f"Blank line in application audit log at line {line_number}"
-            )
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError as error:
-            raise OSError(
-                f"Malformed application audit JSON at line {line_number}: "
-                f"{error}"
-            ) from error
-        if type(record) is not dict:
-            raise OSError(
-                f"Application audit record at line {line_number} "
-                "must be a JSON object"
-            )
-        if set(record) != allowed_fields:
-            raise OSError(
-                f"Incomplete or unknown fields in application audit "
-                f"record at line {line_number}"
+    missing = required_fields.difference(record.keys())
+
+    if missing:
+        raise ValueError(
+            f"Application audit record on line {line_number} "
+            f"is missing fields: {', '.join(sorted(missing))}"
+        )
+
+    if record["event_type"] != "APPLICATION":
+        raise ValueError(
+            f"Invalid application event type on line {line_number}"
+        )
+
+    proposal_id = record["proposal_id"]
+
+    if (
+        not isinstance(proposal_id, str)
+        or not _SHA256_PATTERN.fullmatch(proposal_id)
+    ):
+        raise ValueError(
+            f"Invalid application proposal_id on line {line_number}"
+        )
+
+    for field in ("source_path", "documentation_path"):
+        value = record[field]
+
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"Application audit {field} must be non-empty "
+                f"on line {line_number}"
             )
 
-        proposal_id = record["proposal_id"]
-        if not isinstance(proposal_id, str) or not re.fullmatch(
-            r"[0-9A-Fa-f]{64}",
-            proposal_id,
-        ):
-            raise OSError(
-                f"Invalid proposal_id in application audit "
-                f"record at line {line_number}"
-            )
-        for field_name in (
-            "source_path",
-            "documentation_path",
-            "timestamp",
-            "message",
-        ):
-            if not isinstance(record[field_name], str):
-                raise OSError(
-                    f"Invalid {field_name} in application audit "
-                    f"record at line {line_number}"
-                )
-        if not record["source_path"].strip():
-            raise OSError(
-                f"Empty source_path in application audit "
-                f"record at line {line_number}"
-            )
-        if not record["documentation_path"].strip():
-            raise OSError(
-                f"Empty documentation_path in application audit "
-                f"record at line {line_number}"
-            )
-        if record["status"] not in ("SUCCEEDED", "FAILED"):
-            raise OSError(
-                f"Invalid status in application audit "
-                f"record at line {line_number}"
-            )
-        if record["audit_status"] not in ("SUCCEEDED", "FAILED"):
-            raise OSError(
-                f"Invalid audit_status in application audit "
-                f"record at line {line_number}"
-            )
-        if record["error_code"] is not None and not isinstance(
-            record["error_code"],
-            str,
-        ):
-            raise OSError(
-                f"Invalid error_code in application audit "
-                f"record at line {line_number}"
-            )
-        if not record["message"].strip():
-            raise OSError(
-                f"Empty message in application audit "
-                f"record at line {line_number}"
-            )
+    try:
+        datetime.fromisoformat(record["timestamp"])
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"Invalid application timestamp on line {line_number}"
+        ) from error
 
-        if record["audit_status"] != "SUCCEEDED":
-            raise OSError(
-                f"Persisted audit record must have audit_status SUCCEEDED "
-                f"at line {line_number}"
-            )
+    status = record["status"]
+    error_code = record["error_code"]
+    message = record["message"]
 
-        if record["status"] == "SUCCEEDED":
-            if record["error_code"] is not None:
-                raise OSError(
-                    f"SUCCEEDED audit record has non-null error_code "
-                    f"at line {line_number}"
-                )
-            if record["audit_status"] != "SUCCEEDED":
-                raise OSError(
-                    f"SUCCEEDED audit record has inconsistent audit_status "
-                    f"at line {line_number}"
-                )
-        else:
-            if record["error_code"] is None or not record["error_code"].strip():
-                raise OSError(
-                    f"FAILED audit record has null error_code "
-                    f"at line {line_number}"
-                )
-            if not record["error_code"].strip():
-                raise OSError(
-                    f"FAILED audit record has empty error_code "
-                    f"at line {line_number}"
-                )
-        try:
-            datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00"))
-        except ValueError as error:
-            raise OSError(
-                f"Invalid timestamp in application audit "
-                f"record at line {line_number}"
-            ) from error
+    if status not in _APPLICATION_STATUSES:
+        raise ValueError(
+            f"Invalid application status on line {line_number}"
+        )
+
+    if not isinstance(error_code, str):
+        raise ValueError(
+            f"Application error_code must be a string on line {line_number}"
+        )
+
+    if not isinstance(message, str) or not message.strip():
+        raise ValueError(
+            f"Application audit message must be non-empty "
+            f"on line {line_number}"
+        )
+
+    if record["audit_status"] != "SUCCEEDED":
+        raise ValueError(
+            f"Application audit_status must be SUCCEEDED "
+            f"on line {line_number}"
+        )
+
+    if status == "SUCCEEDED" and error_code:
+        raise ValueError(
+            f"Successful application cannot contain an error_code "
+            f"on line {line_number}"
+        )
+
+    if status in ("FAILED", "CANCELED") and not error_code.strip():
+        raise ValueError(
+            f"Failed or canceled application must contain an error_code "
+            f"on line {line_number}"
+        )
+
+
+def _validate_application_audit_log(audit_file: Path) -> None:
+    """Validate the complete shared approval and application audit history."""
+    try:
+        _read_audit_decisions(audit_file)
+    except (AuditError, ApprovalError, OSError, ValueError) as error:
+        raise OSError(
+            f"Shared audit log is invalid: {error}"
+        ) from error
+
+    if not audit_file.exists():
+        return
+
+    try:
+        with audit_file.open("r", encoding="utf-8") as audit:
+            for line_number, line in enumerate(audit, start=1):
+                if not line.strip():
+                    raise ValueError(
+                        f"Empty audit record on line {line_number}"
+                    )
+
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as error:
+                    raise ValueError(
+                        f"Malformed audit JSON on line {line_number}"
+                    ) from error
+
+                if type(record) is not dict:
+                    raise ValueError(
+                        f"Invalid audit record on line {line_number}"
+                    )
+
+                if record.get("event_type") == "APPLICATION":
+                    _validate_application_record(record, line_number)
+
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise OSError(
+            f"Shared audit log is invalid: {error}"
+        ) from error
 
 
 def _append_application_audit(
@@ -779,109 +562,136 @@ def _append_application_audit(
     error_code: str | None,
     message: str,
 ) -> None:
-    """Append one application audit JSON Lines record."""
+    """Append an application event to the shared audit JSONL file."""
     proposal_id = proposal.get("proposal_id")
     source_path = proposal.get("source_path")
     documentation_path = proposal.get("documentation_path")
+
     if (
         not isinstance(proposal_id, str)
-        or re.fullmatch(r"[0-9A-Fa-f]{64}", proposal_id) is None
+        or not _SHA256_PATTERN.fullmatch(proposal_id)
     ):
-        raise OSError("Application audit proposal_id must be 64 hexadecimal characters")
+        raise OSError(
+            "Application audit proposal_id must contain 64 hexadecimal characters"
+        )
+
     if not isinstance(source_path, str) or not source_path.strip():
-        raise OSError("Application audit source_path must be non-empty")
-    if not isinstance(documentation_path, str) or not documentation_path.strip():
-        raise OSError("Application audit documentation_path must be non-empty")
-    if status not in ("SUCCEEDED", "FAILED"):
-        raise OSError("Application audit status is invalid")
-    if error_code is not None and (
-        not isinstance(error_code, str) or not error_code.strip()
+        raise OSError(
+            "Application audit source_path must be non-empty"
+        )
+
+    if (
+        not isinstance(documentation_path, str)
+        or not documentation_path.strip()
     ):
-        raise OSError("Application audit error_code is invalid")
-    if not isinstance(message, str):
-        raise OSError("Application audit message must be a string")
+        raise OSError(
+            "Application audit documentation_path must be non-empty"
+        )
+
+    if status not in _APPLICATION_STATUSES:
+        raise OSError("Application audit status is invalid")
+
+    if status == "SUCCEEDED":
+        if error_code not in (None, ""):
+            raise OSError(
+                "Successful application cannot contain an error_code"
+            )
+    elif not isinstance(error_code, str) or not error_code.strip():
+        raise OSError(
+            "Failed or canceled application must contain an error_code"
+        )
+
+    if not isinstance(message, str) or not message.strip():
+        raise OSError("Application audit message must be non-empty")
 
     record = {
-        "proposal_id": proposal_id,
+        "event_type": "APPLICATION",
+        "proposal_id": proposal_id.lower(),
         "source_path": source_path,
         "documentation_path": documentation_path,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "status": status,
-        "error_code": error_code,
+        "error_code": error_code or "",
         "message": message,
         "audit_status": "SUCCEEDED",
     }
 
     with _application_audit_lock(audit_file):
         _validate_application_audit_log(audit_file)
-        if audit_file.exists():
-            if audit_file.is_symlink() or audit_file.is_dir():
-                raise OSError("Application audit target is unsafe")
-            audit_stat = audit_file.stat()
-            if not stat.S_ISREG(audit_stat.st_mode):
-                raise OSError("Application audit target is not a regular file")
 
-        flags = _safe_open_flags(os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-        audit_fd = os.open(audit_file, flags, 0o600)
-        original_size = os.fstat(audit_fd).st_size
+        audit_file.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        if audit_file.is_symlink():
+            raise OSError("Shared audit file cannot be a symlink")
+
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+
         try:
-            audit_stat = os.fstat(audit_fd)
-            if not stat.S_ISREG(audit_stat.st_mode):
-                raise OSError("Application audit target is not a regular file")
+            audit_fd = os.open(
+                audit_file,
+                flags,
+                0o600,
+            )
+        except OSError as error:
+            raise OSError(
+                f"Could not open shared audit file: {error}"
+            ) from error
+
+        try:
+            file_stat = os.fstat(audit_fd)
+
+            if not stat.S_ISREG(file_stat.st_mode):
+                raise OSError(
+                    "Shared audit target is not a regular file"
+                )
+
             encoded = (
-                json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-                + "\n"
+                json.dumps(
+                    record,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ) + "\n"
             ).encode("utf-8")
+
             written = 0
-            write_error: OSError | None = None
-            try:
-                while written < len(encoded):
-                    count = os.write(audit_fd, encoded[written:])
-                    if count <= 0:
-                        raise OSError(
-                            "Could not append application audit record"
-                        )
-                    written += count
-                os.fsync(audit_fd)
-            except OSError as error:
-                write_error = error
-                rollback_errors: list[str] = []
-                try:
-                    os.lseek(audit_fd, 0, os.SEEK_SET)
-                    os.ftruncate(audit_fd, original_size)
-                    os.fsync(audit_fd)
-                except OSError as rollback_error:
-                    rollback_errors.append(str(rollback_error))
-                if rollback_errors:
+
+            while written < len(encoded):
+                count = os.write(
+                    audit_fd,
+                    encoded[written:],
+                )
+
+                if count <= 0:
                     raise OSError(
-                        f"{write_error}; rollback also failed: "
-                        f"{'; '.join(rollback_errors)}"
-                    ) from write_error
-                raise
-        finally:
-                earlier_exception = sys.exc_info()[0]
-                try:
-                    os.close(audit_fd)
-                except OSError as error:
-                    if earlier_exception is None:
-                        raise OSError(
-                            f"Could not close application audit file: {error}"
-                        ) from error
-                    active_exception = sys.exc_info()[1]
-                    if active_exception is not None:
-                        existing = getattr(
-                            active_exception,
-                            "audit_close_errors",
-                            None,
-                        )
-                        if isinstance(existing, list):
-                            existing.append(str(error))
-                        else:
-                            setattr(
-                                active_exception,
-                                "audit_close_errors",
-                                [str(error)],
-                            )
+                        "Could not append application audit record"
+                    )
+
+                written += count
+
+            os.fsync(audit_fd)
+
+        except Exception as operation_error:
+            try:
+                os.close(audit_fd)
+            except OSError as close_error:
+                raise OSError(
+                    f"{operation_error}; closing the audit file also failed: "
+                    f"{close_error}"
+                ) from operation_error
+
+            raise
+
+        else:
+            os.close(audit_fd)
 
 
 def _record_application_result(
@@ -892,9 +702,13 @@ def _record_application_result(
     application_error_code: str | None,
     application_message: str,
 ) -> dict[str, object]:
-    """Record one application outcome and convert audit failures safely."""
+    """Record an application outcome and report audit failures."""
     try:
-        audit_file = _application_audit_path(project_path, audit_path)
+        audit_file = _application_audit_path(
+            project_path,
+            audit_path,
+        )
+
         _append_application_audit(
             audit_file,
             proposal,
@@ -902,34 +716,30 @@ def _record_application_result(
             application_error_code,
             application_message,
         )
-    except (OSError, ValueError, TypeError) as error:
+
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AuditError,
+        ApprovalError,
+    ) as error:
         audit_error = str(error)
-        cleanup_errors = getattr(error, "audit_cleanup_errors", None)
-        close_errors = getattr(error, "audit_close_errors", None)
-        diagnostics: list[str] = []
-        if isinstance(cleanup_errors, list) and cleanup_errors:
-            diagnostics.append(
-                "lock cleanup: " + "; ".join(cleanup_errors)
-            )
-        if isinstance(close_errors, list) and close_errors:
-            diagnostics.append(
-                "audit close: " + "; ".join(close_errors)
-            )
-        if diagnostics:
-            audit_error = f"{audit_error}; {'; '.join(diagnostics)}"
+
         if application_status == "SUCCEEDED":
             return _result(
                 proposal,
                 "FAILED",
                 "AUDIT_ERROR",
-                "Documentation file was replaced, but application audit "
-                f"recording failed: {audit_error}",
+                "Documentation file was replaced, but its application "
+                f"audit record could not be saved: {audit_error}",
                 "FAILED",
                 audit_error,
             )
+
         return _result(
             proposal,
-            "FAILED",
+            application_status,
             application_error_code,
             (
                 f"{application_message} "
@@ -950,11 +760,16 @@ def _record_application_result(
 
 
 def _validate_proposal(proposal: object) -> dict[str, object]:
-    """Validate an approved proposal for the initial skeleton."""
+    """Validate proposal structure, identity, content, and lifecycle state."""
     if type(proposal) is not dict:
-        raise ValueError("proposal must be an exact built-in dictionary")
+        raise ValueError(
+            "proposal must be an exact built-in dictionary"
+        )
 
-    missing = sorted(REQUIRED_PROPOSAL_FIELDS.difference(proposal.keys()))
+    missing = sorted(
+        REQUIRED_PROPOSAL_FIELDS.difference(proposal.keys())
+    )
+
     if missing:
         raise ValueError(
             "proposal is missing required fields: " + ", ".join(missing)
@@ -969,49 +784,185 @@ def _validate_proposal(proposal: object) -> dict[str, object]:
 
     if (
         not isinstance(proposal_id, str)
-        or re.fullmatch(r"[0-9A-Fa-f]{64}", proposal_id) is None
+        or not _SHA256_PATTERN.fullmatch(proposal_id)
     ):
         raise ValueError(
             "proposal_id must be exactly 64 hexadecimal characters"
         )
+
     if not isinstance(source_path, str) or not source_path.strip():
         raise ValueError("source_path must be a non-empty string")
+
+    if "\x00" in source_path:
+        raise ValueError("source_path cannot contain null characters")
 
     normalized_documentation = _normalize_relative_path(
         documentation_path,
         "documentation_path",
     )
+
     if not normalized_documentation.lower().endswith(".md"):
-        raise ValueError("documentation_path must point to a Markdown file")
+        raise ValueError(
+            "documentation_path must point to a Markdown file"
+        )
 
     if not isinstance(original_content, str):
         raise ValueError("original_content must be a string")
+
     if not isinstance(proposed_content, str):
         raise ValueError("proposed_content must be a string")
+
+    if "\x00" in original_content or "\x00" in proposed_content:
+        raise ValueError("Proposal content cannot contain null characters")
+
     if not proposed_content.strip():
-        raise ValueError("proposed_content cannot be empty or whitespace-only")
+        raise ValueError(
+            "proposed_content cannot be empty or whitespace-only"
+        )
 
     try:
-        original_content.encode("utf-8")
+        original_bytes = original_content.encode("utf-8")
         proposed_content.encode("utf-8")
     except UnicodeEncodeError as error:
-        raise ValueError("proposal content cannot be encoded as UTF-8") from error
+        raise ValueError(
+            "Proposal content cannot be encoded as UTF-8"
+        ) from error
 
-    if not isinstance(original_hash, str) or not original_hash.strip():
-        raise ValueError("original_content_hash must be a non-empty string")
-    if len(original_hash) != 64:
-        raise ValueError("original_content_hash must be 64 hexadecimal characters")
-    try:
-        int(original_hash, 16)
-    except ValueError as error:
+    if (
+        not isinstance(original_hash, str)
+        or not _SHA256_PATTERN.fullmatch(original_hash)
+    ):
         raise ValueError(
             "original_content_hash must be 64 hexadecimal characters"
-        ) from error
+        )
+
+    calculated_original_hash = hashlib.sha256(
+        original_bytes
+    ).hexdigest()
+
+    if calculated_original_hash.lower() != original_hash.lower():
+        raise ValueError(
+            "original_content_hash does not match original_content"
+        )
 
     if proposal["status"] != "APPROVED":
         raise ValueError("proposal status must be APPROVED")
 
+    try:
+        calculated_id = _proposal_id(proposal)
+    except (ApprovalError, AuditError, TypeError, ValueError) as error:
+        raise ValueError(
+            f"Could not verify proposal identity: {error}"
+        ) from error
+
+    if proposal_id.lower() != calculated_id.lower():
+        raise ValueError(
+            "proposal_id does not match the proposal's actual contents"
+        )
+
     return proposal
+
+
+def _verify_approval_record(
+    project_path: Path,
+    proposal: dict[str, object],
+    audit_path: str | os.PathLike[str] | None,
+) -> None:
+    """Verify a genuine APPROVED event before allowing a file replacement."""
+    audit_file = _application_audit_path(
+        project_path,
+        audit_path,
+    )
+
+    expected_id = _proposal_id(proposal)
+    expected_source = proposal["source_path"]
+    expected_documentation = proposal["documentation_path"]
+
+    matching_records: list[dict[str, Any]] = []
+
+    with _application_audit_lock(audit_file):
+        _validate_application_audit_log(audit_file)
+
+        if not audit_file.exists():
+            raise ValueError(
+                "No approval audit record exists for this proposal"
+            )
+
+        try:
+            with audit_file.open(
+                "r",
+                encoding="utf-8",
+            ) as audit:
+                for line_number, line in enumerate(audit, start=1):
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError as error:
+                        raise ValueError(
+                            f"Malformed audit JSON on line {line_number}"
+                        ) from error
+
+                    if type(record) is not dict:
+                        raise ValueError(
+                            f"Invalid audit record on line {line_number}"
+                        )
+
+                    if record.get("event_type") != "APPROVAL":
+                        continue
+
+                    record_proposal_id = record.get("proposal_id")
+
+                    if (
+                        isinstance(record_proposal_id, str)
+                        and record_proposal_id.lower() == expected_id.lower()
+                    ):
+                        matching_records.append(record)
+
+        except (OSError, UnicodeDecodeError) as error:
+            raise ValueError(
+                f"Could not read approval audit history: {error}"
+            ) from error
+
+    if not matching_records:
+        raise ValueError(
+            "Proposal has no recorded approval decision"
+        )
+
+    if len(matching_records) != 1:
+        raise ValueError(
+            "Proposal has multiple approval decisions; application is blocked"
+        )
+
+    approval_record = matching_records[0]
+
+    if approval_record.get("decision") != "APPROVED":
+        raise ValueError(
+            "Proposal does not have an APPROVED audit decision"
+        )
+
+    if approval_record.get("source_path") != expected_source:
+        raise ValueError(
+            "Approval audit source_path does not match the proposal"
+        )
+
+    if (
+        approval_record.get("documentation_path")
+        != expected_documentation
+    ):
+        raise ValueError(
+            "Approval audit documentation_path does not match the proposal"
+        )
+
+    validation = approval_record.get("validation_result")
+
+    if (
+        type(validation) is not dict
+        or validation.get("performed") is not True
+        or validation.get("valid") is not True
+        or validation.get("status") != "VALID"
+    ):
+        raise ValueError(
+            "Approval audit record does not contain successful validation"
+        )
 
 
 def apply_approved_proposal(
@@ -1019,33 +970,41 @@ def apply_approved_proposal(
     proposal: object,
     audit_path: str | os.PathLike[str] | None = None,
 ) -> dict[str, object]:
-    """Apply one approved proposal and append a separate application audit event."""
+    """Apply one proposal only after verifying its persistent approval."""
     project_path = _project_path(project_directory)
 
-    if audit_path is not None:
-        if not isinstance(audit_path, (str, os.PathLike)):
-            return _result(
-                proposal if type(proposal) is dict else {},
-                "FAILED",
-                "INVALID_AUDIT_PATH",
-                "audit_path must be a string or path-like object",
-                "FAILED",
-                "No application audit event was written: invalid audit_path",
-            )
+    if audit_path is not None and not isinstance(
+        audit_path,
+        (str, os.PathLike),
+    ):
+        return _result(
+            proposal if type(proposal) is dict else {},
+            "FAILED",
+            "INVALID_AUDIT_PATH",
+            "audit_path must be a string or path-like object",
+            "FAILED",
+            "No application audit event was written",
+        )
 
     if type(proposal) is not dict:
-        return _record_application_result(
-            project_path,
-            audit_path,
+        return _result(
             {},
             "FAILED",
             "INVALID_PROPOSAL",
             "proposal must be an exact built-in dictionary",
+            "NOT_RUN",
         )
 
     try:
         _validate_proposal(proposal)
-    except (ValueError, UnicodeEncodeError) as error:
+
+    except (
+        ValueError,
+        TypeError,
+        UnicodeEncodeError,
+        ApprovalError,
+        AuditError,
+    ) as error:
         return _record_application_result(
             project_path,
             audit_path,
@@ -1056,10 +1015,28 @@ def apply_approved_proposal(
         )
 
     try:
+        _verify_approval_record(
+            project_path,
+            proposal,
+            audit_path,
+        )
+
+    except (ValueError, OSError, AuditError, ApprovalError) as error:
+        return _record_application_result(
+            project_path,
+            audit_path,
+            proposal,
+            "FAILED",
+            "APPROVAL_VERIFICATION_FAILED",
+            str(error),
+        )
+
+    try:
         target = _safe_documentation_target(
             project_path,
             proposal["documentation_path"],
         )
+
     except (ValueError, OSError, RuntimeError) as error:
         return _record_application_result(
             project_path,
@@ -1071,27 +1048,28 @@ def apply_approved_proposal(
         )
 
     try:
-        _raw_content, _text_content, target_hash = _read_documentation_target(target)
+        _, _, target_hash = _read_documentation_target(target)
+
     except PermissionError as error:
-        cleanup_detail = _cleanup_error_detail(error)
         return _record_application_result(
             project_path,
             audit_path,
             proposal,
             "FAILED",
             "PERMISSION_ERROR",
-            _with_cleanup_detail(str(error), cleanup_detail),
+            str(error),
         )
+
     except UnicodeDecodeError as error:
-        cleanup_detail = _cleanup_error_detail(error)
         return _record_application_result(
             project_path,
             audit_path,
             proposal,
             "FAILED",
             "ENCODING_ERROR",
-            _with_cleanup_detail(str(error), cleanup_detail),
+            str(error),
         )
+
     except ValueError as error:
         return _record_application_result(
             project_path,
@@ -1101,6 +1079,7 @@ def apply_approved_proposal(
             "ENCODING_ERROR",
             str(error),
         )
+
     except OSError as error:
         return _record_application_result(
             project_path,
@@ -1111,7 +1090,7 @@ def apply_approved_proposal(
             str(error),
         )
 
-    if target_hash.lower() != str(proposal["original_content_hash"]).lower():
+    if target_hash.lower() != proposal["original_content_hash"].lower():
         return _record_application_result(
             project_path,
             audit_path,
@@ -1122,16 +1101,19 @@ def apply_approved_proposal(
         )
 
     try:
+        relative_path = _normalize_relative_path(
+            proposal["documentation_path"],
+            "documentation_path",
+        )
+
         _atomic_replace(
             project_path,
             target,
-            str(proposal["proposed_content"]),
-            str(proposal["original_content_hash"]),
-            _normalize_relative_path(
-                proposal["documentation_path"],
-                "documentation_path",
-            ),
+            proposal["proposed_content"],
+            proposal["original_content_hash"],
+            relative_path,
         )
+
     except RuntimeError as error:
         if str(error) == "STALE":
             return _record_application_result(
@@ -1142,15 +1124,16 @@ def apply_approved_proposal(
                 "STALE",
                 "Documentation file changed before replacement",
             )
-        cleanup_detail = _cleanup_error_detail(error)
+
         return _record_application_result(
             project_path,
             audit_path,
             proposal,
             "FAILED",
             "WRITE_ERROR",
-            _with_cleanup_detail(str(error), cleanup_detail),
+            str(error),
         )
+
     except PermissionError as error:
         return _record_application_result(
             project_path,
@@ -1160,6 +1143,7 @@ def apply_approved_proposal(
             "PERMISSION_ERROR",
             str(error),
         )
+
     except UnicodeDecodeError as error:
         return _record_application_result(
             project_path,
@@ -1169,15 +1153,15 @@ def apply_approved_proposal(
             "ENCODING_ERROR",
             str(error),
         )
+
     except (ValueError, OSError) as error:
-        cleanup_detail = _cleanup_error_detail(error)
         return _record_application_result(
             project_path,
             audit_path,
             proposal,
             "FAILED",
             "WRITE_ERROR",
-            _with_cleanup_detail(str(error), cleanup_detail),
+            str(error),
         )
 
     return _record_application_result(
@@ -1195,24 +1179,49 @@ def apply_approved_proposals(
     proposals: object,
     audit_path: str | os.PathLike[str] | None = None,
 ) -> list[dict[str, object]]:
-    """Apply a batch independently, preserving input order.
+    """Apply proposals in order and stop after the first failure.
 
-    This initial implementation validates each proposal and does not write
-    documentation or audit files. Invalid batch input raises FileOperationError;
-    ordinary invalid proposals return FAILED result dictionaries.
+    Earlier successful applications are preserved. After the first failure,
+    remaining proposals are not applied and are recorded as CANCELED when
+    their audit information is valid.
     """
-    _project_path(project_directory)
+    project_path = _project_path(project_directory)
 
     if type(proposals) is not list:
-        raise FileOperationError("proposals must be an exact built-in list")
+        raise FileOperationError(
+            "proposals must be an exact built-in list"
+        )
 
     results: list[dict[str, object]] = []
+    stop_processing = False
+
     for proposal in proposals:
-        results.append(
-            apply_approved_proposal(
-                project_directory,
-                proposal,
-                audit_path,
+        if stop_processing:
+            proposal_dict = (
+                proposal if type(proposal) is dict else {}
             )
+
+            result = _record_application_result(
+                project_path,
+                audit_path,
+                proposal_dict,
+                "CANCELED",
+                "BATCH_STOPPED",
+                "Proposal was not applied because an earlier proposal failed",
+            )
+
+            results.append(result)
+            continue
+
+        result = apply_approved_proposal(
+            project_path,
+            proposal,
+            audit_path,
         )
+
+        results.append(result)
+
+        if result["status"] != "SUCCEEDED":
+            stop_processing = True
+
     return results

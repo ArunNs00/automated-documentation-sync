@@ -683,3 +683,48 @@ def test_separate_process_duplicate_approval(
 
     assert len(successes) == 1
     assert len(failures) == 2
+
+
+def test_valid_but_forged_proposal_id_is_replaced(
+    tmp_path: Path,
+) -> None:
+    project = make_project(tmp_path)
+    proposal = make_proposal()
+    proposal["proposal_id"] = "a" * 64
+
+    rejected = reject_proposal(
+        proposal,
+        "Reviewer",
+        "Needs changes",
+        project,
+    )
+
+    assert rejected["proposal_id"] != "a" * 64
+    assert len(rejected["proposal_id"]) == 64
+
+
+def test_different_supplied_ids_cannot_bypass_duplicate_protection(
+    tmp_path: Path,
+) -> None:
+    project = make_project(tmp_path)
+
+    first_proposal = make_proposal()
+    first_proposal["proposal_id"] = "a" * 64
+
+    reject_proposal(
+        first_proposal,
+        "Reviewer",
+        "Needs changes",
+        project,
+    )
+
+    second_proposal = make_proposal()
+    second_proposal["proposal_id"] = "b" * 64
+
+    with pytest.raises(ApprovalError, match="already has"):
+        reject_proposal(
+            second_proposal,
+            "Reviewer",
+            "Another decision",
+            project,
+        )
