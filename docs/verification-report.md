@@ -81,3 +81,41 @@ The latest local pytest execution completed successfully with 273 passed, 12 ski
 The skipped tests have documented platform-specific reasons. Linux CI verification remains an additional validation activity.
 
 This report records the actual local test execution and does not claim that skipped tests passed.
+## 8. Linux Continuous Integration Verification
+
+The GitHub Actions workflow was executed successfully on the Linux environment following the latest push to the main branch.
+
+**Workflow:** Python Tests
+
+**Command executed:**
+
+```bash
+python -m pytest -q
+```
+
+**Linux CI result:**
+
+| Result | Count |
+|---|---:|
+| Passed | 284 |
+| Failed | 0 |
+| Skipped | 1 |
+| Execution time | 1.12 seconds |
+
+**Overall status:** Successful.
+
+### Windows and Linux Comparison
+
+| Metric | Windows Local | Linux CI |
+|---|---:|---:|
+| Passed | 273 | 284 |
+| Failed | 0 | 0 |
+| Skipped | 12 | 1 |
+| Execution time | 36.42 seconds | 1.12 seconds |
+
+The difference in test counts is due to platform-specific test support. Windows skips certain symlink, special-file, and POSIX-only tests, while Linux executes more of these scenarios.
+
+Both environments completed their executed tests successfully.
+
+**Conclusion:** Local Windows testing and Linux GitHub Actions verification provide complementary cross-platform validation evidence.
+
