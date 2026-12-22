@@ -10,6 +10,8 @@ The workflow ensures that documentation updates are generated, validated, review
 
 The application uses deterministic, rule-based proposal generation. It does not automatically execute source code or apply documentation changes without human approval.
 
+The project has also been extended with a governed Agentic Software Development Life Cycle (SDLC) framework that supports structured software development activities through specialist agent definitions, reusable skills, lifecycle governance, traceability, and verification evidence.
+
 ## 2. High-Level Architecture
 
 ```mermaid
@@ -351,16 +353,14 @@ These controls help prevent unintended documentation changes and provide clear f
 
 The project uses Pytest to validate individual modules and application functionality.
 
-### 9.1 Latest Local Test Results
+### 9.1 Latest Recorded Local Test Results
 
 | Test result | Count |
 |---|---:|
-| Passed | 273 |
+| Passed | 279 |
 | Skipped | 12 |
 | Failed | 0 |
-| Total | 285 |
-
-**Latest local execution time:** 63.25 seconds seconds.
+| Total | 291 |
 
 **Test execution command:**
 
@@ -368,17 +368,30 @@ The project uses Pytest to validate individual modules and application functiona
 python -m pytest -q
 ```
 
+The recorded local test run completed with 279 passed, 12 skipped, and 0 failed.
+
 ### 9.2 Continuous Integration Verification
 
 The project uses GitHub Actions to execute automated tests on Ubuntu Linux with Python 3.13.
 
-The latest verified workflow completed successfully, with all checks passing.
+The Python test workflow and Agentic SDLC framework validation workflow have completed successfully during Pull Request verification.
 
-**Latest verified commit:** `8e0cb46`.
+### 9.3 Agent Framework Validation
 
-A cross-platform audit-locking issue identified during CI execution was corrected and subsequently verified by the successful workflow.
+The Agent Contract Validator checks the structure and metadata of agent and skill definitions.
 
-### 9.3 Manual Application Verification
+Latest recorded validation:
+
+| Validation item | Result |
+|---|---:|
+| Agent definitions inspected | 10 |
+| Skill definitions inspected | 7 |
+| Errors | 0 |
+| Warnings | 0 |
+
+The validator also has six dedicated unit tests.
+
+### 9.4 Manual Application Verification
 
 The following Streamlit workflows were manually verified:
 
@@ -402,4 +415,311 @@ The implementation includes deterministic proposal generation, explicit human ap
 
 The local automated test suite and GitHub Actions Linux workflow have passed successfully. Core Streamlit approval, rejection, application, and audit workflows have also been verified.
 
-Final demonstration evidence and project submission preparation remain as the next activities.
+The project also includes a governed Agentic SDLC framework to support structured and traceable software development activities.
+
+## 11. Governed Agentic SDLC Framework
+
+The project includes a governed Agentic Software Development Life Cycle framework that organizes software development activities through specialist agent definitions, reusable skills, lifecycle approval gates, traceability, and verification evidence.
+
+The framework complements the existing Automated Documentation Sync application. It does not replace the application's deterministic documentation generation and human approval workflow.
+
+### 11.1 Framework Components
+
+The framework consists of:
+
+| Component | Count | Responsibility |
+|---|---:|---|
+| SDLC Orchestrator | 1 | Coordinates lifecycle activities and approval gates. |
+| Lifecycle Specialist Agents | 8 | Own requirements, architecture, design review, planning, implementation, code review, verification, and PR preparation. |
+| Documentation Sync Agent | 1 | Analyzes source-to-documentation impact and proposes safe documentation updates. |
+| Reusable Skills | 7 | Provide shared governance, traceability, safety, review, testing, and documentation-quality guidance. |
+| Agent Contract Validator | 1 | Validates agent and skill definitions. |
+| GitHub Actions Workflows | 2 | Run application tests and agent-framework validation. |
+
+### 11.2 Agent Architecture
+
+The SDLC Orchestrator coordinates the lifecycle and routes work to the appropriate specialist.
+
+The specialist agent definitions are:
+
+- Requirements Agent
+- Architecture Agent
+- Design Review Agent
+- Implementation Planning Agent
+- Implementation Agent
+- Code Review Agent
+- Verification Agent
+- PR Agent
+- Documentation Sync Agent
+
+The Orchestrator is responsible for lifecycle coordination, not specialist implementation or independent review.
+
+Each specialist has a defined role and responsibility. Independent review responsibilities are preserved.
+
+The agent definitions use user-invocable configuration and disable automatic model invocation. Therefore, the definitions are intended for explicit user-initiated use rather than unrestricted automatic execution.
+
+The Orchestrator must not claim that a specialist was invoked unless the invocation actually occurred.
+
+### 11.3 Agentic SDLC Workflow
+
+The framework organizes software development into eight phases.
+
+```mermaid
+flowchart TD
+    A[Requirements Analysis] --> B[Architecture Design]
+    B --> C[Design Review]
+    C --> D[Implementation Planning]
+    D --> E[Implementation]
+    E --> F[Code Review]
+    F --> G[Verification]
+    G --> H[Pull Request Preparation]
+
+    C -->|Remediation| B
+    F -->|Remediation| E
+    G -->|Verification Failure| E
+
+    I[Documentation Sync Agent] -.-> A
+    I -.-> B
+    I -.-> E
+    I -.-> G
+
+    J[Human Approval Gates] -.-> A
+    J -.-> B
+    J -.-> C
+    J -.-> D
+    J -.-> F
+    J -.-> G
+    J -.-> H
+```
+
+The phases are:
+
+1. **Requirements Analysis** – identifies functional requirements, non-functional requirements, and acceptance criteria.
+2. **Architecture Design** – defines components, integrations, data flows, security, and architectural decisions.
+3. **Design Review** – independently evaluates architecture and design quality.
+4. **Implementation Planning** – converts approved requirements and architecture into ordered, traceable tasks.
+5. **Implementation** – implements approved tasks and executes relevant tests.
+6. **Code Review** – independently reviews implementation changes.
+7. **Verification** – checks requirements and implementation using actual test evidence.
+8. **Pull Request Preparation** – prepares the change summary, traceability information, test evidence, and reviewer checklist.
+
+The Documentation Sync Agent supports relevant phases by identifying documentation impact and proposing updates.
+
+### 11.4 Reusable Skills Architecture
+
+The framework contains seven reusable skills:
+
+| Skill | Purpose |
+|---|---|
+| SDLC Governance | Defines lifecycle governance and approval principles. |
+| SDLC Traceability | Maintains relationships between requirements, tasks, implementation, and evidence. |
+| Git Baseline Safety | Protects existing repository work and establishes safe Git practices. |
+| Review Findings | Structures review findings, remediation, and independent re-review. |
+| Test Verification | Defines evidence-based testing and verification practices. |
+| Document Quality | Defines documentation consistency and quality expectations. |
+| Agent Contract Validator | Supports validation of agent and skill definitions. |
+
+Skills provide reusable instructions to support consistency across specialist activities.
+
+The presence of a skill definition does not, by itself, prove that the skill was dynamically invoked during a lifecycle execution.
+
+### 11.5 Lifecycle Governance and Human Approval
+
+The framework uses explicit approval gates to prevent uncontrolled progression between lifecycle phases.
+
+Human approval is required at defined decision points, including:
+
+- Requirements approval.
+- Architecture approval.
+- Design review approval.
+- Implementation planning approval.
+- Code review approval.
+- Verification approval.
+- Authorization for final GitHub delivery and merge.
+
+Implementation must follow approved tasks.
+
+Review findings must be addressed and independently re-reviewed where required.
+
+Failed or incomplete verification must not be reported as successful.
+
+The framework distinguishes lifecycle status from approval status.
+
+Supported lifecycle states include:
+
+- NOT_STARTED
+- IN_PROGRESS
+- BLOCKED
+- NEEDS_HUMAN_APPROVAL
+- APPROVED
+- REJECTED
+- COMPLETED
+- NOT_VERIFIED
+
+A phase cannot be considered complete solely because its document or artifact exists. Supporting evidence and required approvals must be checked.
+
+### 11.6 Traceability and Evidence
+
+The framework maintains traceability across the software development lifecycle:
+
+```text
+User Story
+    |
+Requirements
+    |
+Acceptance Criteria
+    |
+Architecture Decisions
+    |
+Design Review Findings
+    |
+Implementation Tasks
+    |
+Source Code and Tests
+    |
+Code Review Findings
+    |
+Verification Evidence
+    |
+Documentation Updates
+    |
+Pull Request
+```
+
+Stable identifiers should be preserved when they are introduced into project artifacts.
+
+The framework requires evidence-based reporting and prohibits fabricated approvals, test results, agent execution, or workflow results.
+
+### 11.7 Remediation and Independent Review
+
+Findings are routed to the specialist responsible for the affected activity.
+
+Examples:
+
+- Design findings are routed to the Architecture Agent for remediation, followed by independent Design Review.
+- Code review findings are routed to the Implementation Agent, followed by independent Code Review.
+- Verification failures are routed to the Implementation Agent, followed by Verification Agent re-verification.
+- Documentation inconsistencies are routed to the Documentation Sync Agent.
+
+Previous findings and their resolution evidence must be preserved.
+
+### 11.8 Agent Contract Validation and CI
+
+The Agent Contract Validator is implemented at:
+
+```text
+.github/skills/agent-contract-validator/validate_agents.py
+```
+
+It performs read-only structural validation of agent and skill definitions.
+
+The validator checks relevant metadata, duplicate names, required headings, and supported configuration values.
+
+The dedicated GitHub Actions workflow is:
+
+```text
+.github/workflows/validate-agent-framework.yml
+```
+
+It executes the validator and its unit tests using Python 3.13.
+
+The existing application test workflow remains separate:
+
+```text
+.github/workflows/python-tests.yml
+```
+
+This separation allows application regression tests and Agentic SDLC framework validation to be checked independently.
+
+### 11.9 Governance and Safety Boundaries
+
+The framework follows these principles:
+
+- Preserve unrelated working-tree changes.
+- Inspect Git status and branch information before Git operations.
+- Establish a baseline before implementation changes.
+- Do not commit or push without explicit user authorization.
+- Do not force-push or rewrite Git history without authorization.
+- Do not bypass lifecycle approval gates.
+- Do not fabricate agent delegation or skill invocation.
+- Do not report unexecuted tests as passed.
+- Preserve independent review responsibilities.
+- Require human approval before applying documentation changes.
+
+The framework coordinates development activities but does not remove human ownership of implementation decisions, approvals, verification, or GitHub delivery.
+
+## 12. Combined System Architecture
+
+The project combines two related capabilities:
+
+1. **Automated Documentation Sync application** – detects source changes and generates, validates, and applies approved documentation proposals.
+2. **Governed Agentic SDLC framework** – organizes software development through specialist agent definitions, reusable skills, lifecycle governance, traceability, and evidence-based verification.
+
+The overall design is:
+
+```mermaid
+flowchart TD
+    U[Developer / Human Reviewer]
+
+    subgraph SDLC[Governed Agentic SDLC Framework]
+        O[SDLC Orchestrator]
+        A[Requirements and Architecture Agents]
+        D[Design Review Agent]
+        P[Implementation Planning Agent]
+        I[Implementation Agent]
+        C[Code Review Agent]
+        V[Verification Agent]
+        R[PR Agent]
+        S[Documentation Sync Agent]
+        K[Seven Reusable Skills]
+        T[Agent Contract Validator]
+    end
+
+    subgraph APP[Automated Documentation Sync Application]
+        UI[Streamlit Interface]
+        G[Git Change Detector]
+        M[Documentation Mapper]
+        SG[Suggestion Generator]
+        CV[Content Validator]
+        AP[Human Approval Service]
+        FO[Safe File Operations]
+        AU[Shared Audit File]
+    end
+
+    U --> O
+    O --> A
+    A --> D
+    D --> P
+    P --> I
+    I --> C
+    C --> V
+    V --> R
+
+    O -.-> S
+    K -.-> O
+    T -.-> SDLC
+
+    U --> UI
+    UI --> G
+    G --> M
+    M --> SG
+    SG --> CV
+    CV --> AP
+    AP --> FO
+    AP --> AU
+    FO --> AU
+
+    S -.-> APP
+```
+
+The two capabilities are complementary. The Agentic SDLC framework supports governed software development, while the original application provides a concrete documentation synchronization workflow.
+
+## 13. Conclusion
+
+The combined architecture provides a modular documentation synchronization application and a governed Agentic SDLC framework.
+
+The application emphasizes deterministic proposal generation, explicit human approval, safe file operations, stale-content protection, and audit logging.
+
+The Agentic SDLC framework provides specialist agent definitions, reusable skills, lifecycle governance, traceability, independent review, and evidence-based verification.
+
+Together, these capabilities demonstrate how AI-assisted software development can be structured around controlled responsibilities, human decision-making, and verifiable engineering practices.
