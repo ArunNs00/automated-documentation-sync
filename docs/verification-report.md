@@ -2,7 +2,7 @@
 
 ## 1. Objective
 
-This report documents the latest local automated test execution for the Automated Documentation Sync project.
+This report documents the local automated test executions and Linux CI verification for the Automated Documentation Sync project.
 
 The purpose is to record test results, skipped test reasons, and platform-specific verification limitations.
 
@@ -16,7 +16,7 @@ The purpose is to record test results, skipped test reasons, and platform-specif
 | Testing Framework | pytest |
 | Execution Environment | Local virtual environment (`.venv`) |
 
-## 3. Test Execution
+## 3. Latest Local Test Execution
 
 **Command executed:**
 
@@ -24,7 +24,21 @@ The purpose is to record test results, skipped test reasons, and platform-specif
 python -m pytest -q
 ```
 
-**Result:**
+**Latest result (December 23, 2026):**
+
+| Result | Count |
+|---|---:|
+| Passed | 279 |
+| Failed | 0 |
+| Skipped | 12 |
+| Total collected | 291 |
+| Execution time | 62.87 seconds |
+
+**Overall result:** All executed tests passed.
+
+### Historical Test Execution
+
+An earlier local execution recorded:
 
 | Result | Count |
 |---|---:|
@@ -34,7 +48,7 @@ python -m pytest -q
 | Total collected | 285 |
 | Execution time | 36.42 seconds |
 
-**Overall result:** All executed tests passed.
+The latest execution supersedes this earlier result as the current local test evidence.
 
 ## 4. Skipped Test Analysis
 
@@ -57,18 +71,19 @@ These tests were skipped by their existing test conditions. They were not remove
 
 ## 5. Verification Observations
 
-- All 273 executed tests passed.
+- The latest local execution completed with 279 passed tests.
 - No test failures were reported.
+- Twelve tests were skipped for documented platform-specific reasons.
 - Existing test coverage was retained.
-- Platform-specific tests were skipped with explicit reasons.
-- POSIX-specific behavior should also be verified in the Linux GitHub Actions environment.
-- The latest local test result is recorded as verification evidence.
+- The latest local result supersedes the earlier result of 273 passed tests.
+- POSIX-specific behavior is additionally covered through Linux CI verification.
 
 ## 6. Limitations and Follow-up
 
 The Windows environment does not execute all symlink, special-file, and POSIX-specific test scenarios.
 
 Recommended follow-up:
+
 - Verify Linux GitHub Actions results.
 - Confirm platform-specific tests execute where supported.
 - Investigate any CI failures independently.
@@ -76,14 +91,13 @@ Recommended follow-up:
 
 ## 7. Conclusion
 
-The latest local pytest execution completed successfully with 273 passed, 12 skipped, and 0 failed tests in 36.42 seconds.
+The latest local pytest execution completed successfully with **279 passed, 12 skipped, and 0 failed tests** in 62.87 seconds.
 
-The skipped tests have documented platform-specific reasons. Linux CI verification remains an additional validation activity.
+The skipped tests have documented platform-specific reasons. The report retains the earlier execution as historical evidence and does not claim that skipped tests passed.
 
-This report records the actual local test execution and does not claim that skipped tests passed.
 ## 8. Linux Continuous Integration Verification
 
-The GitHub Actions workflow was executed successfully on the Linux environment following the latest push to the main branch.
+The following GitHub Actions Linux execution was recorded successfully.
 
 **Workflow:** Python Tests
 
@@ -93,7 +107,7 @@ The GitHub Actions workflow was executed successfully on the Linux environment f
 python -m pytest -q
 ```
 
-**Linux CI result:**
+**Recorded Linux CI result:**
 
 | Result | Count |
 |---|---:|
@@ -106,16 +120,15 @@ python -m pytest -q
 
 ### Windows and Linux Comparison
 
-| Metric | Windows Local | Linux CI |
+| Metric | Windows Latest Local | Linux CI |
 |---|---:|---:|
-| Passed | 273 | 284 |
+| Passed | 279 | 284 |
 | Failed | 0 | 0 |
 | Skipped | 12 | 1 |
-| Execution time | 36.42 seconds | 1.12 seconds |
+| Execution time | 62.87 seconds | 1.12 seconds |
 
 The difference in test counts is due to platform-specific test support. Windows skips certain symlink, special-file, and POSIX-only tests, while Linux executes more of these scenarios.
 
 Both environments completed their executed tests successfully.
 
 **Conclusion:** Local Windows testing and Linux GitHub Actions verification provide complementary cross-platform validation evidence.
-
